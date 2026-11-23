@@ -26,14 +26,32 @@ class LongitudinalLineGraph extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final points = <FlSpot>[];
+    double? ordinal(String value) {
+      final d = DateTime.tryParse(value);
+      return d == null
+          ? null
+          : DateTime.utc(d.year, d.month, d.day).millisecondsSinceEpoch /
+                86400000;
+    }
 
-    for (int i = 0; i < trends.length; i++) {
-      final val = selector(trends[i]);
-      if (val != null) {
-        points.add(FlSpot(i.toDouble(), val));
-      } else {
+    final dates =
+        trends.map((t) => ordinal(t.date)).whereType<double>().toList()..sort();
+    final start = dates.isEmpty ? 0.0 : dates.first;
+    final span = dates.length < 2
+        ? 1.0
+        : (dates.last - start).clamp(1.0, double.infinity);
+    double? previous;
+    final ordered = trends.toList()..sort((a, b) => a.date.compareTo(b.date));
+    for (final trend in ordered) {
+      final date = ordinal(trend.date);
+      final value = selector(trend);
+      if (date == null || value == null || !value.isFinite) {
         points.add(FlSpot.nullSpot);
+        continue;
       }
+      if (previous != null && date - previous > 1) points.add(FlSpot.nullSpot);
+      points.add(FlSpot(date - start, value));
+      previous = date;
     }
 
     return Card(
@@ -49,7 +67,7 @@ class LongitudinalLineGraph extends StatelessWidget {
               child: LineChart(
                 LineChartData(
                   minX: 0,
-                  maxX: trends.length.toDouble(),
+                  maxX: span,
                   minY: minY,
                   maxY: maxY,
                   lineBarsData: [
@@ -76,27 +94,16 @@ class LongitudinalLineGraph extends StatelessWidget {
                       sideTitles: SideTitles(
                         showTitles: true,
                         reservedSize: 30,
-                        interval: trends.length > 7
-                            ? (trends.length / 7).ceil().toDouble()
-                            : 1,
+                        interval: (span / 6).ceil().clamp(1, 36500).toDouble(),
                         getTitlesWidget: (value, meta) {
-                          final index = value.toInt();
-                          if (index >= 0 && index < trends.length) {
-                            try {
-                              final date = DateTime.parse(trends[index].date);
-                              final formatter = DateFormat('MM/dd');
-                              return Text(
-                                formatter.format(date),
-                                style: const TextStyle(fontSize: 10),
-                              );
-                            } catch (e) {
-                              return Text(
-                                '${index + 1}',
-                                style: const TextStyle(fontSize: 10),
-                              );
-                            }
-                          }
-                          return const SizedBox.shrink();
+                          final date = DateTime.fromMillisecondsSinceEpoch(
+                            ((start + value) * 86400000).round(),
+                            isUtc: true,
+                          );
+                          return Text(
+                            DateFormat('MM/dd').format(date),
+                            style: const TextStyle(fontSize: 10),
+                          );
                         },
                       ),
                     ),

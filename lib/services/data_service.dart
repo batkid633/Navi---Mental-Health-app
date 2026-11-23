@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import '../models/journal_entry.dart';
+import '../models/tomorrow_outlook.dart';
 import '../models/audio_entry.dart';
 import '../models/evaluation_feedback.dart';
 import '../models/keyboard_session_entry.dart';
@@ -954,6 +955,7 @@ class DataService {
       backendData = {'error': 'Backend export unavailable', 'complete': false};
     }
 
+    final forecastHistory = await localForecastHistory();
     if (_currentUserId != uid) {
       throw StateError('Account changed during export. Please try again.');
     }
@@ -1008,6 +1010,7 @@ class DataService {
         'wearable_health': 'not_available_in_local_feature_builder',
         'raw_modalities': 'see_local_for_records_on_non_journal_days',
       },
+      'localForecastHistory': forecastHistory,
       'cloud': cloudData,
       'backend': backendData,
     };
@@ -1033,6 +1036,77 @@ class DataService {
       recoveryKit,
     );
     await _publishCurrentCloudKeyring();
+  }
+
+  Future<Box<dynamic>?> _forecastBox() async {
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) return null;
+    final box = await Hive.openBox<dynamic>(
+      'forecast_history_secure_$uid',
+      encryptionCipher: HiveAesCipher(
+        await _encryptionService.hiveKeyForUser(uid),
+      ),
+    );
+    return _currentUserId == uid ? box : null;
+  }
+
+  Future<void> recordForecast(TomorrowOutlook outlook) async {
+    if (!SettingsService.personalizedInsightsEnabled ||
+        outlook.primaryModel != 'v2') {
+      return;
+    }
+    final box = await _forecastBox();
+    if (box == null) return;
+    final received = DateTime.now();
+    final points = outlook.trajectory.isNotEmpty
+        ? outlook.trajectory
+        : [
+            TrajectoryPoint(
+              horizonDays: 1,
+              predictedMood: outlook.predictedMood,
+              predictedDelta: outlook.predictedDelta,
+              uncertainty: null,
+              confidence: null,
+              targetDate: outlook.targetDate,
+              available: outlook.predictedMood != null,
+            ),
+          ];
+    for (final point in points) {
+      final score = point.predictedMood;
+      final date = DateTime.tryParse(point.targetDate ?? '');
+      if (!point.available ||
+          score == null ||
+          !score.isFinite ||
+          score < -1 ||
+          score > 1 ||
+          date == null ||
+          !date.isAfter(received)) {
+        continue;
+      }
+      final key =
+          '${outlook.predictionId ?? outlook.modelVersion}|${point.horizonDays}|${point.targetDate}|$score';
+      if (!box.containsKey(key)) {
+        await box.put(key, {
+          'receivedAt': received.toIso8601String(),
+          'targetDate': point.targetDate,
+          'score': score,
+          'horizon': point.horizonDays,
+          'modelVersion': outlook.modelVersion,
+          'predictionId': outlook.predictionId,
+          'modalities':
+              outlook.modalityCoverage?.availableModalities ?? <String>[],
+        });
+      }
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> localForecastHistory() async {
+    final box = await _forecastBox();
+    return box?.values
+            .whereType<Map>()
+            .map((v) => Map<String, dynamic>.from(v))
+            .toList() ??
+        [];
   }
 
   Future<void> deleteMyData() async {
@@ -1061,6 +1135,7 @@ class DataService {
     final feedbackBox = await getEvaluationFeedbackBox();
     final keyboardBox = await getKeyboardSessionBox();
     final beaconBox = await getNaviBeaconSampleBox();
+    await (await _forecastBox())?.clear();
     await journalBox.clear();
     await audioBox.clear();
     await feedbackBox.clear();

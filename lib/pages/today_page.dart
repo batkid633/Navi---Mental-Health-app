@@ -88,7 +88,14 @@ class _TodayPageState extends State<TodayPage> with WidgetsBindingObserver {
               (SettingsService.researchDataSharingEnabled &&
                   widget.dataService.predictionInputsChanged),
         );
-        if (result != null) widget.dataService.predictionInputsLoaded(revision);
+        if (result != null) {
+          widget.dataService.predictionInputsLoaded(revision);
+          try {
+            await widget.dataService.recordForecast(result);
+          } catch (_) {
+            // Local history failure must not discard the current prediction.
+          }
+        }
         return result;
       },
     );

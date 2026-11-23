@@ -57,3 +57,39 @@ iPhone build and on-device verification. Local Flutter suite: 54 tests passed;
 analysis: four pre-existing style notices. The SDK attempted an automatic version
 lookup during the first check; it failed without reaching GitHub. Subsequent checks
 used --no-version-check and --no-pub to avoid version/dependency network access.
+
+## Local daily overview — November 23 follow-up
+
+The new Insights card combines a calendar-spaced journal-sentiment plot with
+previously received next-day V2 forecasts and daily local journal/audio/typing
+counts. It includes non-journal audio/typing dates, uses configurable 7/30/90-day
+or all-history windows, and never reinterprets counts as mood. Latest saved
+next-day forecast per target day is displayed; 3/7/14-day forecasts remain in the
+Today strip rather than mixing different horizons into one historical series.
+
+Forecast observations are stored in an encrypted, account-scoped local Hive box
+from this update onward. Duplicate snapshots do not overwrite their first receipt
+time. Only valid scores received before their target date are stored/displayed.
+No old predictions are reconstructed. Numeric forecast history is included in
+personal exports and cleared by the existing delete-my-data flow. No new cloud
+collection/upload is introduced. These receipt timestamps are client timestamps,
+not a trusted server-side prospective research registry.
+
+Existing longitudinal plots now use calendar spacing and break across missing
+days; their rolling-statistic windows still count observations and retain those
+labels. The new overview displays observed journal sentiment and experimental
+forecasts separately; there is no validated composite overall-mood score.
+
+Wearable readings remain in the existing backend summary panels. The local card
+explicitly marks wearable coverage unknown, rather than treating no local health
+store as proof that WHOOP/Apple Health has no data. The app has not been verified
+to use every modality end-to-end. Backend graph behavior and BigQuery coverage
+were not inspected remotely.
+
+Synthetic widget tests confirm real calendar spacing, valid zero sentiment,
+exclusion of late-received forecasts and absence of raw text. Audio request and
+consent tests pass using mock transports. The recorder uses WAV and has an iOS
+microphone description; per-recording remote consent remains mandatory. Hardware,
+playback, upload and live inference require owner testing on iPhone; no remote
+analysis request was made. Heuristic audio labels remain excluded from trained
+prediction features.

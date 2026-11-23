@@ -7,6 +7,7 @@ import '../services/insight_api.dart';
 import '../services/insights_service.dart';
 import '../services/settings_service.dart';
 import '../widgets/mood_trend_chart.dart';
+import '../widgets/daily_signal_overview.dart';
 import '../widgets/longitudinal_line_graph.dart';
 
 class InsightsPage extends StatefulWidget {
@@ -89,7 +90,12 @@ class _InsightsPageState extends State<InsightsPage>
 
           final trends = snapshot.data ?? [];
           if (trends.isEmpty) {
-            return _InsightsEmpty(onRefresh: _reloadTrends);
+            return ListView(
+              children: [
+                DailySignalOverview(dataService: widget.dataService),
+                _InsightsEmpty(onRefresh: _reloadTrends),
+              ],
+            );
           }
 
           final summaries = _buildWindowSummaries(trends);
@@ -99,6 +105,7 @@ class _InsightsPageState extends State<InsightsPage>
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              DailySignalOverview(dataService: widget.dataService),
               Text(
                 _usingLocalTrends
                     ? 'Source: local journal fallback; wearable data unavailable here.'

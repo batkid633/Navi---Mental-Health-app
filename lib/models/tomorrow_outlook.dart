@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 class TomorrowOutlook {
+  final double? predictedMood;
   final String? predictionId;
   final String? primaryModel;
   final String? selectionReason;
@@ -15,6 +16,7 @@ class TomorrowOutlook {
   final ValidationDiagnostics? validation;
 
   TomorrowOutlook({
+    this.predictedMood,
     this.predictionId,
     this.primaryModel,
     this.selectionReason,
@@ -31,6 +33,7 @@ class TomorrowOutlook {
 
   factory TomorrowOutlook.fromJson(Map<String, dynamic> json) {
     return TomorrowOutlook(
+      predictedMood: (json['predicted_mood'] as num?)?.toDouble(),
       predictionId: json['prediction_id']?.toString(),
       primaryModel: json['primary_model']?.toString(),
       selectionReason: json['selection_reason']?.toString(),

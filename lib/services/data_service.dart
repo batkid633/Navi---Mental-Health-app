@@ -1084,17 +1084,23 @@ class DataService {
         continue;
       }
       final key =
-          '${outlook.predictionId ?? outlook.modelVersion}|${point.horizonDays}|${point.targetDate}|$score';
+          '${point.predictionId ?? outlook.predictionId ?? outlook.modelVersion}|${point.horizonDays}|${point.targetDate}|$score';
       if (!box.containsKey(key)) {
         await box.put(key, {
           'receivedAt': received.toIso8601String(),
           'targetDate': point.targetDate,
           'score': score,
           'horizon': point.horizonDays,
-          'modelVersion': outlook.modelVersion,
-          'predictionId': outlook.predictionId,
+          'modelVersion': point.modelVersion ?? outlook.modelVersion,
+          'predictionId': point.predictionId ?? outlook.predictionId,
+          'usedFeatures': point.usedFeatures,
           'modalities':
-              outlook.modalityCoverage?.availableModalities ?? <String>[],
+              point.modalities ??
+              (point.horizonDays == 1
+                  ? outlook.modalityCoverage?.availableModalities
+                  : null),
+          'coverageVerified':
+              point.modalities != null || point.horizonDays == 1,
         });
       }
     }

@@ -31,6 +31,15 @@ class FixtureData extends DataService {
       'score': .2,
     },
     {
+      'receivedAt': '2025-12-28T12:00:00',
+      'targetDate': '2026-01-04',
+      'horizon': 7,
+      'score': -.4,
+      'coverageVerified': true,
+      'modalities': ['journal', 'biometric'],
+      'modelVersion': 'fixture-h7',
+    },
+    {
       'receivedAt': '2026-01-03T12:00:00',
       'targetDate': '2026-01-02',
       'horizon': 1,
@@ -85,7 +94,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(DropdownButton<int>));
+    await tester.tap(find.byType(DropdownButton<int>).first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('All history').last);
     await tester.pumpAndSettle();
@@ -93,6 +102,14 @@ void main() {
     expect(chart.data.lineBarsData[0].spots.map((p) => p.x).toList(), [0, 3]);
     expect(chart.data.lineBarsData[0].spots.first.y, 0);
     expect(chart.data.lineBarsData[1].spots.single.y, .2);
+    await tester.tap(find.byKey(const ValueKey('forecast-horizon')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('7-day forecast').last);
+    await tester.pumpAndSettle();
+    final sevenDay = tester.widget<LineChart>(find.byType(LineChart));
+    expect(sevenDay.data.lineBarsData[1].spots.single.y, -.4);
+    expect(find.text('journal, biometric'), findsOneWidget);
+    expect(find.text('fixture-h7'), findsOneWidget);
     expect(find.textContaining('private'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());

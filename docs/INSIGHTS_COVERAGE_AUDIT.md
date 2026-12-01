@@ -93,3 +93,24 @@ microphone description; per-recording remote consent remains mandatory. Hardware
 playback, upload and live inference require owner testing on iPhone; no remote
 analysis request was made. Heuristic audio labels remain excluded from trained
 prediction features.
+
+## December 1: per-horizon provenance and availability
+
+The local daily overview now selects 1/3/7/14-day saved forecasts independently.
+Each selected series uses target calendar dates and never mixes forecast horizons.
+The table distinguishes observed local record counts from the modalities reported
+as used by a saved forecast. Older snapshots lacking verifiable provenance display
+Unknown; they are not silently assigned the current model's feature coverage.
+
+Trajectory parsing and encrypted forecast persistence retain each horizon's own
+prediction ID, model version, used-feature names and modality coverage. Previously
+longer-horizon snapshots inherited next-day metadata. Existing saved records are
+not rewritten. The local overview also remains accessible while backend summaries
+are loading or unavailable. Five local tests cover horizon switching, provenance,
+calendar gaps, missing forecasts and legacy parsing; no server access or deployment
+was performed. Multi-horizon backend serving remains a separate deployment step.
+
+This does not establish complete end-to-end modality coverage. Wearable ingestion,
+cloud decryption/read failures and research/BigQuery reconciliation remain outside
+this local verification. The displayed target is journal sentiment, not an invented
+composite clinical mood score.

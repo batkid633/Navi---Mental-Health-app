@@ -78,13 +78,25 @@ class _InsightsPageState extends State<InsightsPage>
         future: _trendsFuture,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
+            return ListView(
+              children: [
+                DailySignalOverview(dataService: widget.dataService),
+                const LinearProgressIndicator(),
+                const Text('Loading backend summaries…'),
+              ],
+            );
           }
 
           if (snapshot.hasError) {
-            return _InsightsError(
-              message: 'Error loading insights: ${snapshot.error}',
-              onRetry: _reloadTrends,
+            return ListView(
+              children: [
+                DailySignalOverview(dataService: widget.dataService),
+                _InsightsError(
+                  message:
+                      'Backend summaries unavailable. Local history is shown above.',
+                  onRetry: _reloadTrends,
+                ),
+              ],
             );
           }
 

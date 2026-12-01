@@ -98,6 +98,10 @@ class TomorrowOutlook {
 }
 
 class TrajectoryPoint {
+  final String? predictionId;
+  final String? modelVersion;
+  final List<String>? modalities;
+  final List<String>? usedFeatures;
   final int horizonDays;
   final double? predictedMood;
   final double? predictedDelta;
@@ -109,6 +113,10 @@ class TrajectoryPoint {
   final bool available;
 
   TrajectoryPoint({
+    this.predictionId,
+    this.modelVersion,
+    this.modalities,
+    this.usedFeatures,
     required this.horizonDays,
     required this.predictedMood,
     required this.predictedDelta,
@@ -128,6 +136,18 @@ class TrajectoryPoint {
 
     final score = number('predicted_mood');
     return TrajectoryPoint(
+      predictionId: json['prediction_id']?.toString(),
+      modelVersion: json['model_version']?.toString(),
+      usedFeatures: json['used_features'] is List
+          ? (json['used_features'] as List).whereType<String>().toList()
+          : null,
+      modalities:
+          json['modality_coverage'] is Map &&
+              json['modality_coverage']['available_modalities'] is List
+          ? (json['modality_coverage']['available_modalities'] as List)
+                .whereType<String>()
+                .toList()
+          : null,
       horizonDays: (json['horizon_days'] as num?)?.toInt() ?? 1,
       predictedMood: score,
       predictedDelta: number('predicted_delta'),

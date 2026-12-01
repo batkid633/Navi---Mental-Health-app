@@ -13,10 +13,12 @@ class DailySignalOverview extends StatefulWidget {
 class _DailySignalOverviewState extends State<DailySignalOverview> {
   late Future<List<Map<String, dynamic>>> _future = _load();
   int _days = 30;
+  int _horizon = 1;
   String day(DateTime value) =>
       '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}';
 
   Future<List<Map<String, dynamic>>> _load() async {
+    final horizon = _horizon;
     final journal = await widget.dataService.getJournalBox();
     final audio = await widget.dataService.getAudioBox(syncCloud: false);
     final keyboard = await widget.dataService.getKeyboardSessionBox(
@@ -47,8 +49,8 @@ class _DailySignalOverviewState extends State<DailySignalOverview> {
           (a['receivedAt'] as String).compareTo(b['receivedAt'] as String),
     );
     for (final forecast in forecasts) {
-      // One consistent horizon per comparison series: next-day forecasts only.
-      if (forecast['horizon'] != 1) continue;
+      // Never mix horizons in a comparison series.
+      if (forecast['horizon'] != horizon) continue;
       final target = DateTime.tryParse(
         forecast['targetDate']?.toString() ?? '',
       );
@@ -65,7 +67,13 @@ class _DailySignalOverviewState extends State<DailySignalOverview> {
           score > 1) {
         continue;
       }
-      row(day(target))['forecast'] = score.toDouble();
+      final r = row(day(target));
+      r['forecast'] = score.toDouble();
+      r['inputs'] =
+          forecast['coverageVerified'] == true && forecast['modalities'] is List
+          ? (forecast['modalities'] as List).whereType<String>().join(', ')
+          : 'Unknown (older snapshot)';
+      r['model'] = forecast['modelVersion']?.toString() ?? 'Unknown';
     }
     final result = rows.values.toList()
       ..sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
@@ -90,9 +98,11 @@ class _DailySignalOverviewState extends State<DailySignalOverview> {
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
           const Text(
-            'Observed journal sentiment and saved experimental next-day forecasts (−1 to +1). These are not a validated overall mood score.',
+            'Observed journal sentiment and saved experimental forecasts (−1 to +1). These are not a validated overall mood score.',
           ),
-          Row(
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
             children: [
               DropdownButton<int>(
                 value: _days,
@@ -108,6 +118,26 @@ class _DailySignalOverviewState extends State<DailySignalOverview> {
                     .toList(),
                 onChanged: (n) {
                   if (n != null) setState(() => _days = n);
+                },
+              ),
+              DropdownButton<int>(
+                key: const ValueKey('forecast-horizon'),
+                value: _horizon,
+                items: [1, 3, 7, 14]
+                    .map(
+                      (h) => DropdownMenuItem(
+                        value: h,
+                        child: Text('$h-day forecast'),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (h) {
+                  if (h != null) {
+                    setState(() {
+                      _horizon = h;
+                      _future = _load();
+                    });
+                  }
                 },
               ),
               IconButton(
@@ -221,7 +251,7 @@ class _DailySignalOverviewState extends State<DailySignalOverview> {
                     ),
                   ),
                   const Text(
-                    'Forecast history starts with this update; the latest saved next-day forecast per target date is shown. Missing days are not filled.',
+                    'Forecast history starts with this update; the latest saved forecast for the selected horizon per target date is shown. Missing days are not filled.',
                   ),
                   const Text(
                     'Audio and keyboard counts below show available records, not proof that a forecast used them. Wearable coverage is unknown in this local view; see backend panels below.',
@@ -238,6 +268,8 @@ class _DailySignalOverviewState extends State<DailySignalOverview> {
                             DataColumn(label: Text('Journal entries')),
                             DataColumn(label: Text('Audio')),
                             DataColumn(label: Text('Typing sessions')),
+                            DataColumn(label: Text('Forecast inputs')),
+                            DataColumn(label: Text('Forecast model')),
                           ],
                           rows: rows.reversed
                               .map(
@@ -249,6 +281,10 @@ class _DailySignalOverviewState extends State<DailySignalOverview> {
                                     ),
                                     DataCell(Text('${r['audio']}')),
                                     DataCell(Text('${r['keyboard']}')),
+                                    DataCell(
+                                      Text(r['inputs'] ?? 'No saved forecast'),
+                                    ),
+                                    DataCell(Text(r['model'] ?? '—')),
                                   ],
                                 ),
                               )

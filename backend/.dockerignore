@@ -50,7 +50,7 @@ tests/
 .env.local
 .env.*
 
-# Private runtime state and exports (synthetic data/ fixtures remain included)
+# Private runtime state. Tracked data/models require owner provenance review.
 logs/
 user_runtime_data/
 credentials/

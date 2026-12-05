@@ -31,6 +31,7 @@ COPY research_packets.py .
 COPY user_data.py .
 COPY fitbit_api.py .
 COPY whoop_api.py .
+COPY wearable_store.py .
 COPY sentiment/ ./sentiment/
 COPY ml/ ./ml/
 COPY data/ ./data/

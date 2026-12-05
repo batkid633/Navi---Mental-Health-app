@@ -4,6 +4,9 @@ Prepared 2026-12-05. These are source changes, not a production deployment or
 proof that previously exposed credentials have been revoked. No real user records,
 credential values, or historical token payloads were accessed during implementation.
 
+For current deployment/access status and the original-phone recovery procedure,
+follow [Deployment handoff](DEPLOYMENT_HANDOFF.md).
+
 ## Behavior preserved and intentional security changes
 
 The existing screens, journal editing, model calculations, audio consent dialog,

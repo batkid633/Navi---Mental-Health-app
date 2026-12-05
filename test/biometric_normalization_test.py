@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def functions(path, names, **globals_):
     tree = ast.parse((ROOT / path).read_text())
     definitions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-    scope = dict(datetime=datetime, timedelta=timedelta, timezone=timezone, math=math, json=json, **globals_)
+    scope = dict(wearable_store=type("OfflineScope", (), {"scoped": staticmethod(lambda f: f)})(), datetime=datetime, timedelta=timedelta, timezone=timezone, math=math, json=json, **globals_)
     exec(compile(ast.Module(body=definitions, type_ignores=[]), path, 'exec'), scope)
     return scope
 
@@ -148,7 +148,7 @@ class AdapterIntegrationTest(unittest.TestCase):
         scope = functions('backend/fitbit_api.py', names)
         class Adapter:
             def __getattr__(self, name):
-                return scope[name]
+                return (lambda *args, **kwargs: scope[name](*args, **{k: v for k, v in kwargs.items() if k != "user_id"}))
             def __setattr__(self, name, value):
                 scope[name] = value
         case = fixture.FitbitOAuthTest('test_google_health_day_sync_normalizes_biometric_columns')

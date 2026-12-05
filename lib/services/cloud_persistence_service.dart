@@ -9,6 +9,8 @@ import '../models/journal_entry.dart';
 import '../models/keyboard_session_entry.dart';
 import '../models/sync_status.dart';
 import 'encryption_service.dart';
+import 'cloud_key_manifest.dart';
+import '../utils/local_audio.dart';
 import '../utils/audio_bytes.dart';
 
 class CloudPersistenceService {
@@ -99,49 +101,70 @@ class CloudPersistenceService {
     String uid,
     List<String> proposedKeys,
   ) async {
+    final localKeys = _uniqueKeys(proposedKeys);
+    final localIds = await cloudKeyFingerprints(localKeys);
+    final verifier = EncryptionService(memoryStore: {});
+    await verifier.importCloudKeyringForUser(uid, localKeys);
     return _firestore.runTransaction((transaction) async {
       final doc = _accountCloudKeyDocument(uid);
       final snapshot = await transaction.get(doc);
-      final existingKeys = _cloudKeysFromData(snapshot.data());
-      if (existingKeys.isNotEmpty) {
-        return existingKeys;
+      final data = snapshot.data();
+      final List<String> cloudIds;
+      var upgradeLegacy = false;
+      if (data == null) {
+        // Do not attach a fresh key to pre-existing encrypted records when the
+        // manifest is missing (e.g. interrupted deletion or an old installation).
+        final journals = await _journalCollection(uid).limit(1).get();
+        final audio = await _audioCollection(uid).limit(1).get();
+        final feedback = await _feedbackCollection(uid).limit(1).get();
+        final keyboard = await _keyboardSessionCollection(uid).limit(1).get();
+        try {
+          for (final snapshot in [journals, audio, feedback, keyboard]) {
+            for (final record in snapshot.docs) {
+              if (record.data()['encryption'] is Map) {
+                await verifier.decryptJson(uid, record.data());
+              }
+            }
+          }
+        } catch (_) {
+          throw CloudKeyRecoveryRequired();
+        }
+        cloudIds = [];
+      } else if (data['format'] == 'navi-account-key-fingerprints-v2') {
+        cloudIds = List<String>.from(data['fingerprints'] as List);
+        if (cloudIds.isEmpty) throw CloudKeyRecoveryRequired();
+      } else {
+        // Upgrade on a device that already has the key. Never import a raw key
+        // from Firestore onto a new device. Replacement removes legacy raw keys.
+        final legacyKeys = _cloudKeysFromData(data);
+        if (legacyKeys.isEmpty) throw CloudKeyRecoveryRequired();
+        cloudIds = await cloudKeyFingerprints(legacyKeys);
+        upgradeLegacy = true;
       }
-
-      final uniqueProposedKeys = _uniqueKeys(proposedKeys);
+      var ordered = requireMatchingCloudKey(localKeys, localIds, cloudIds);
+      if (upgradeLegacy) {
+        // Historical raw keys may survive in backups. New writes use a fresh
+        // device-held key; old keys remain local/recoverable for existing data.
+        final rotated = await _encryptionService.prepareCloudRotationKey(uid);
+        ordered = [rotated, ...ordered.where((key) => key != rotated)];
+      }
+      final orderedIds = await cloudKeyFingerprints(ordered);
       transaction.set(doc, {
-        'format': 'navi-account-cloud-key-v1',
+        'format': 'navi-account-key-fingerprints-v2',
         'algorithm': EncryptionService.algorithmName,
-        'key': uniqueProposedKeys.first,
-        'keyring': uniqueProposedKeys,
-        'createdAt': FieldValue.serverTimestamp(),
+        'fingerprints': [
+          ...{...orderedIds, ...cloudIds},
+        ],
         'updatedAt': FieldValue.serverTimestamp(),
       });
-      return uniqueProposedKeys;
+      return ordered;
     });
   }
 
   Future<List<String>> publishAccountCloudKeyring(
     String uid,
     List<String> recoveredKeys,
-  ) async {
-    return _firestore.runTransaction((transaction) async {
-      final doc = _accountCloudKeyDocument(uid);
-      final snapshot = await transaction.get(doc);
-      final mergedKeys = _uniqueKeys([
-        ...recoveredKeys,
-        ..._cloudKeysFromData(snapshot.data()),
-      ]);
-      transaction.set(doc, {
-        'format': 'navi-account-cloud-key-v1',
-        'algorithm': EncryptionService.algorithmName,
-        'key': mergedKeys.first,
-        'keyring': mergedKeys,
-        'updatedAt': FieldValue.serverTimestamp(),
-        if (!snapshot.exists) 'createdAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-      return mergedKeys;
-    });
-  }
+  ) => ensureAccountCloudKeyring(uid, recoveredKeys);
 
   Future<List<String>> loadAccountCloudKeyring(String uid) async {
     final snapshot = await _accountCloudKeyDocument(uid).get();
@@ -253,11 +276,16 @@ class CloudPersistenceService {
       final payload = data['encryption'] is Map
           ? await _encryptionService.decryptJson(uid, data)
           : data;
+      final originalPath = payload['filePath']?.toString() ?? '';
+      final localPath = await localAudioExists(originalPath)
+          ? originalPath
+          : null;
       entries.add(
         AudioEntry.fromJson({
           'id': doc.id,
           'date': _dateToIsoString(data['date']),
           'filePath':
+              localPath ??
               payload['downloadUrl'] ??
               payload['filePath'] ??
               data['storagePath'] ??
@@ -280,31 +308,27 @@ class CloudPersistenceService {
   }
 
   Future<String> saveAudioEntry(String uid, AudioEntry entry) async {
-    String? storagePath;
-    String? downloadUrl;
     final canonicalId = entry.id.startsWith('audio_')
         ? entry.id
         : 'audio_${DateTime.now().microsecondsSinceEpoch}';
-
-    try {
-      final bytes = await readAudioBytes(entry.filePath);
-      storagePath = 'users/$uid/audio/$canonicalId/blob.enc';
-      final ref = _storage.ref(storagePath);
-      await ref.putData(
-        Uint8List.fromList(await _encryptionService.encryptBytes(uid, bytes)),
-        SettableMetadata(
-          contentType: 'application/octet-stream',
-          customMetadata: {
-            'encryption': EncryptionService.algorithmName,
-            'schemaVersion': EncryptionService.schemaVersion.toString(),
-          },
-        ),
-      );
-      downloadUrl = await ref.getDownloadURL();
-    } catch (_) {
-      // Metadata still syncs if the local file/blob is no longer available.
-    }
-    storagePath ??= entry.storagePath;
+    final bytes = await readAudioBytes(
+      entry.filePath,
+      userId: uid,
+      encryptionService: _encryptionService,
+    );
+    final storagePath = 'users/$uid/audio/$canonicalId/blob.enc';
+    final ref = _storage.ref(storagePath);
+    await ref.putData(
+      Uint8List.fromList(await _encryptionService.encryptBytes(uid, bytes)),
+      SettableMetadata(
+        contentType: 'application/octet-stream',
+        customMetadata: {
+          'encryption': EncryptionService.algorithmName,
+          'schemaVersion': EncryptionService.schemaVersion.toString(),
+        },
+      ),
+    );
+    final downloadUrl = await ref.getDownloadURL();
 
     final encrypted = await _encryptionService.encryptJson(uid, {
       'fileName': entry.fileName,
@@ -321,13 +345,9 @@ class CloudPersistenceService {
       ...encrypted,
       'updatedAt': FieldValue.serverTimestamp(),
     };
-    if (storagePath != null) {
-      data['storagePath'] = storagePath;
-      entry.storagePath = storagePath;
-    }
-    if (downloadUrl != null) {
-      entry.downloadUrl = downloadUrl;
-    }
+    data['storagePath'] = storagePath;
+    entry.storagePath = storagePath;
+    entry.downloadUrl = downloadUrl;
     await _audioCollection(uid).doc(canonicalId).set(data);
     return canonicalId;
   }
@@ -450,10 +470,15 @@ class CloudPersistenceService {
   Future<void> deleteAudioEntry(String uid, String entryId) async {
     final doc = await _audioCollection(uid).doc(entryId).get();
     final storagePath = doc.data()?['storagePath'] as String?;
-    await _audioCollection(uid).doc(entryId).delete();
     if (storagePath != null && storagePath.isNotEmpty) {
-      await _storage.ref(storagePath).delete();
+      try {
+        await _storage.ref(storagePath).delete();
+      } on FirebaseException catch (error) {
+        if (error.code != 'object-not-found') rethrow;
+      }
     }
+    // Keep metadata (and its storage path) until the blob is confirmed deleted.
+    await _audioCollection(uid).doc(entryId).delete();
   }
 
   Future<void> deleteEvaluationFeedback(String uid, String feedbackId) {
@@ -552,6 +577,9 @@ class CloudPersistenceService {
   }
 
   Future<void> deleteUserData(String uid) async {
+    await _deleteCollection(
+      _firestore.collection('users').doc(uid).collection('mood_predictions'),
+    );
     await _deleteCollection(_journalCollection(uid));
     await _deleteCollection(_audioCollection(uid));
     await _deleteCollection(_feedbackCollection(uid));
@@ -617,8 +645,8 @@ class CloudPersistenceService {
       for (final child in result.prefixes) {
         await _deleteStoragePrefix(child.fullPath);
       }
-    } catch (_) {
-      // Missing storage prefixes are already deleted from the user's view.
+    } on FirebaseException catch (error) {
+      if (error.code != 'object-not-found') rethrow;
     }
   }
 

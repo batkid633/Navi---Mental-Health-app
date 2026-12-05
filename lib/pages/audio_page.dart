@@ -12,8 +12,8 @@ import '../services/analytics_service.dart';
 import '../services/audio_analysis_service.dart';
 import '../services/data_service.dart';
 import '../widgets/evaluation_feedback_card.dart';
-import '../utils/file_io.dart'
-    if (dart.library.html) '../utils/file_io_web.dart';
+import '../utils/local_audio.dart';
+import '../services/encryption_service.dart';
 import '../utils/recording_path.dart'
     if (dart.library.html) '../utils/recording_path_web.dart';
 
@@ -167,13 +167,22 @@ class _AudioPageState extends State<AudioPage> {
     try {
       final path = await _audioRecorder.stop();
       if (path != null && audioBox != null) {
+        final owner = FirebaseAuth.instance.currentUser?.uid;
+        final storedPath = await storeLocalAudio(
+          path,
+          owner,
+          EncryptionService(),
+        );
+        if (owner != FirebaseAuth.instance.currentUser?.uid) {
+          throw StateError('Account changed while saving the recording');
+        }
         final fileName = _fileNameFromPath(path);
         final now = DateTime.now();
         // Save to Hive
         final audioEntry = AudioEntry(
           id: 'audio_${_uuid.v4()}',
           date: now,
-          filePath: path,
+          filePath: storedPath,
           fileName: fileName,
           duration: _recordingDuration,
           mode: _selectedMode,
@@ -438,6 +447,7 @@ class _AudioPageState extends State<AudioPage> {
         mode: audioEntry.mode,
         consentGranted: consent,
         endpoint: endpoint,
+        stillAuthorized: () => FirebaseAuth.instance.currentUser?.uid == uid,
         authHeaders: () async {
           if (FirebaseAuth.instance.currentUser?.uid != uid) {
             throw StateError('Account changed');
@@ -1018,23 +1028,24 @@ class _AudioPageState extends State<AudioPage> {
                             IconButton(
                               icon: const Icon(Icons.delete, color: Colors.red),
                               onPressed: () async {
-                                if (!kIsWeb) {
-                                  final file = getFile(audioEntry.filePath);
-                                  if (await file.exists()) {
-                                    await file.delete();
-                                  }
+                                try {
+                                  await widget.dataService.deleteAudioEntry(
+                                    audioEntry,
+                                  );
+                                  await deleteLocalAudio(audioEntry.filePath);
+                                  await box.delete(audioEntry.id);
+                                  await AnalyticsService.track(
+                                    'audio_deleted',
+                                    properties: {
+                                      'sync_status': audioEntry.syncStatus,
+                                    },
+                                  );
+                                  _showSnackBar('Recording deleted');
+                                } catch (_) {
+                                  _showSnackBar(
+                                    'Deletion did not complete. Retry when connected.',
+                                  );
                                 }
-                                await widget.dataService.deleteAudioEntry(
-                                  audioEntry,
-                                );
-                                await box.delete(audioEntry.id);
-                                await AnalyticsService.track(
-                                  'audio_deleted',
-                                  properties: {
-                                    'sync_status': audioEntry.syncStatus,
-                                  },
-                                );
-                                _showSnackBar('Recording deleted');
                               },
                             ),
                           ],

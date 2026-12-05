@@ -132,6 +132,10 @@ For Android emulator access to the local backend, use `http://10.0.2.2:8000`. Fo
 
 ## Configuration
 
+For the prepared per-user wearable storage and device-held encryption-key changes,
+read [Security remediation and rollout](docs/SECURITY_REMEDIATION.md). Shared wearable
+token bindings shown in older examples are no longer used by the app backend.
+
 Local development can run with:
 
 ```bash

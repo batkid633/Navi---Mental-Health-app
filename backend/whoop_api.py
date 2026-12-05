@@ -1,37 +1,29 @@
 import json
 import math
-import base64
-import hmac
-import hashlib
 import os
-import secrets
 import urllib.parse
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import requests
 
 try:
     from config import (
         SETTINGS,
-        SecretConfigError,
-        add_secret_version,
         normalize_env,
-        secret_json,
         secret_value,
     )
 except ModuleNotFoundError:
     from .config import (
         SETTINGS,
-        SecretConfigError,
-        add_secret_version,
         normalize_env,
-        secret_json,
         secret_value,
     )
 
-ROOT = Path(__file__).resolve().parent.parent
-TOKEN_PATH = ROOT / "navi_ml" / "tokens" / "whoop_tokens.json"
+try:
+    from . import wearable_store
+except ImportError:
+    import wearable_store
+
 AUTH_URL = "https://api.prod.whoop.com/oauth/oauth2/auth"
 TOKEN_URL = "https://api.prod.whoop.com/oauth/oauth2/token"
 API_BASE_URL = "https://api.prod.whoop.com/developer/v2"
@@ -57,32 +49,12 @@ def _client_secret() -> str | None:
     )
 
 
-def _ensure_token_dir():
-    TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-
 def _load_token_data():
-    secret_tokens = secret_json("WHOOP_TOKENS_SECRET")
-    if secret_tokens is not None:
-        return secret_tokens
-    if SETTINGS.environment == "production":
-        raise SecretConfigError("WHOOP_TOKENS_SECRET must be configured in production")
-    if not TOKEN_PATH.exists():
-        raise FileNotFoundError("Token file not found")
-    with open(TOKEN_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+    return wearable_store.load_tokens("whoop")
 
 
 def _save_token_data(token_data: dict):
-    token_secret = normalize_env(os.getenv("WHOOP_TOKENS_SECRET"))
-    if token_secret:
-        add_secret_version(token_secret, json.dumps(token_data))
-        return
-    if SETTINGS.environment == "production":
-        raise SecretConfigError("WHOOP_TOKENS_SECRET must be configured in production")
-    _ensure_token_dir()
-    with open(TOKEN_PATH, "w", encoding="utf-8") as f:
-        json.dump(token_data, f, indent=2)
+    wearable_store.save_tokens("whoop", token_data)
 
 
 def _token_is_expired(token_data: dict) -> bool:
@@ -123,43 +95,12 @@ def _state_signing_key() -> str:
     return key
 
 
-def _sign_state_payload(payload: str) -> str:
-    digest = hmac.new(
-        _state_signing_key().encode("utf-8"),
-        payload.encode("utf-8"),
-        hashlib.sha256,
-    ).digest()
-    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-
-
 def generate_whoop_state() -> str:
-    issued_at = int(datetime.now(timezone.utc).timestamp())
-    nonce = secrets.token_urlsafe(16)
-    payload = f"{issued_at}.{nonce}"
-    return f"{payload}.{_sign_state_payload(payload)}"
+    return wearable_store.issue_state("whoop", _state_signing_key())
 
 
-def validate_whoop_state(state: str) -> None:
-    parts = state.split(".")
-    if len(parts) != 3:
-        raise ValueError("Invalid state parameter")
-
-    issued_at_raw, nonce, signature = parts
-    if not issued_at_raw or not nonce or not signature:
-        raise ValueError("Invalid state parameter")
-
-    try:
-        issued_at = int(issued_at_raw)
-    except ValueError as exc:
-        raise ValueError("Invalid state parameter") from exc
-
-    now = int(datetime.now(timezone.utc).timestamp())
-    if issued_at > now + 60 or now - issued_at > STATE_MAX_AGE_SECONDS:
-        raise ValueError("Expired state parameter")
-
-    expected_signature = _sign_state_payload(f"{issued_at_raw}.{nonce}")
-    if not hmac.compare_digest(signature, expected_signature):
-        raise ValueError("Invalid state parameter")
+def validate_whoop_state(state: str) -> dict:
+    return wearable_store.validate_state(state, "whoop", _state_signing_key())
 
 
 def _refresh_whoop_token(token_data: dict) -> dict:
@@ -197,6 +138,7 @@ def _refresh_whoop_token(token_data: dict) -> dict:
     return new_tokens
 
 
+@wearable_store.scoped
 def generate_whoop_auth_url(redirect_uri: str | None = None) -> str:
     _validate_whoop_config()
 
@@ -218,6 +160,7 @@ def generate_whoop_auth_url(redirect_uri: str | None = None) -> str:
     return f"{AUTH_URL}?{urllib.parse.urlencode(params)}"
 
 
+@wearable_store.callback("whoop", _state_signing_key)
 def handle_whoop_callback(code: str, state: str, redirect_uri: str | None = None) -> dict:
     validate_whoop_state(state)
 
@@ -253,6 +196,7 @@ def handle_whoop_callback(code: str, state: str, redirect_uri: str | None = None
     return tokens
 
 
+@wearable_store.scoped
 def get_whoop_status() -> dict:
     try:
         token_data = _load_token_data()
@@ -384,6 +328,7 @@ def _upsert_metric(metrics: dict[str, dict], date_key: str | None, values: dict)
             day[key] = value
 
 
+@wearable_store.scoped
 def fetch_daily_metrics(days: int = 30) -> list[dict]:
     end = datetime.now(timezone.utc)
     start = end - timedelta(days=max(1, min(days, 120)))

@@ -121,6 +121,9 @@ deployed service or authorization to inspect data. Prioritize:
 - Plaintext exports automatically copied to clipboard.
 - Duplicated native/web ML export calculations and a hardcoded Windows export path.
 
+See `docs/SECURITY_REMEDIATION.md` for prepared fixes, validation commands, migration
+constraints, and owner actions still required. Source changes do not prove deployment.
+
 Do not bundle these into unrelated UI changes. Validate account isolation, failure
 paths, and device behavior with synthetic users before claiming a fix complete.
 

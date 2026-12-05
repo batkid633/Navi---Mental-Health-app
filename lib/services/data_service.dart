@@ -20,25 +20,39 @@ import 'encryption_service.dart';
 import 'local_research_repository.dart';
 import 'beta_survey_repository.dart';
 import 'beta_feedback_cloud.dart';
+import 'legacy_migration.dart';
+import '../utils/local_audio.dart';
 
 class DataService {
   static const _sharedJournalBoxName = 'journal_shared';
-  static const _legacyJournalBoxName = 'journal';
   static const _sharedAudioBoxName = 'audio_shared';
-  static const _legacyAudioBoxName = 'audio';
   static const _sharedFeedbackBoxName = 'evaluation_feedback_shared';
   static const _sharedKeyboardBoxName = 'keyboard_sessions_shared';
   static const _sharedBeaconBoxName = 'navi_beacon_samples_shared';
 
   String? _currentUserId;
-  final EncryptionService _encryptionService = EncryptionService();
+  final EncryptionService _encryptionService;
+  final CloudPersistenceService? _cloudOverride;
   late final CloudPersistenceService _cloudPersistence =
+      _cloudOverride ??
       CloudPersistenceService(encryptionService: _encryptionService);
+  final http.Client? _backendClient;
+  final Future<Map<String, String>> Function()? _authHeaders;
+
+  DataService({
+    EncryptionService? encryptionService,
+    CloudPersistenceService? cloudPersistence,
+    http.Client? backendClient,
+    Future<Map<String, String>> Function()? authHeaders,
+  }) : _encryptionService = encryptionService ?? EncryptionService(),
+       _backendClient = backendClient,
+       _authHeaders = authHeaders,
+       _cloudOverride = cloudPersistence;
+
   bool _journalCloudInitialized = false;
   bool _audioCloudInitialized = false;
   bool _feedbackCloudInitialized = false;
   bool _keyboardCloudInitialized = false;
-  bool _beaconInitialized = false;
   String? _accountCloudKeyInitializedForUid;
   String? _lastPredictionFeaturePayload;
   int _predictionInputRevision = 0;
@@ -135,7 +149,6 @@ class DataService {
       _audioCloudInitialized = false;
       _feedbackCloudInitialized = false;
       _keyboardCloudInitialized = false;
-      _beaconInitialized = false;
       _accountCloudKeyInitializedForUid = null;
     }
   }
@@ -146,7 +159,6 @@ class DataService {
     _audioCloudInitialized = false;
     _feedbackCloudInitialized = false;
     _keyboardCloudInitialized = false;
-    _beaconInitialized = false;
     _accountCloudKeyInitializedForUid = null;
   }
 
@@ -200,7 +212,6 @@ class DataService {
     if (!forceCloudRead && !SettingsService.cloudSyncEnabled) {
       return null;
     }
-    await _ensureAccountCloudKey();
     return _cloudPersistence.journalInventory(uid);
   }
 
@@ -214,20 +225,6 @@ class DataService {
     }
     final localKeys = await _encryptionService.exportCloudKeyringForUser(uid);
     final accountKeys = await _cloudPersistence.ensureAccountCloudKeyring(
-      uid,
-      localKeys,
-    );
-    await _encryptionService.importCloudKeyringForUser(uid, accountKeys);
-    _accountCloudKeyInitializedForUid = uid;
-  }
-
-  Future<void> _publishCurrentCloudKeyring() async {
-    final uid = _currentUserId;
-    if (uid == null || uid.isEmpty) {
-      return;
-    }
-    final localKeys = await _encryptionService.exportCloudKeyringForUser(uid);
-    final accountKeys = await _cloudPersistence.publishAccountCloudKeyring(
       uid,
       localKeys,
     );
@@ -259,42 +256,13 @@ class DataService {
   }
 
   Future<void> _migrateJournalData(Box<JournalEntry> journalBox) async {
-    await _migrateFromLegacyBox(journalBox, _legacyJournalBoxName);
-    await _migrateFromLegacyBox(journalBox, _sharedJournalBoxName);
-    await _migrateFromLegacyBox(journalBox, 'journal_local-test-user');
-    if (_currentUserId != null) {
-      await _migrateFromLegacyBox(journalBox, 'journal_$_currentUserId');
-    }
-  }
-
-  Future<void> _migrateFromLegacyBox(
-    Box<JournalEntry> journalBox,
-    String legacyBoxName,
-  ) async {
-    try {
-      final legacyBox = await Hive.openBox<dynamic>(legacyBoxName);
-      debugPrint(
-        '[DataService] Checking legacy box "$legacyBoxName": ${legacyBox.length} entries',
-      );
-      if (legacyBox.isNotEmpty) {
-        int migratedCount = 0;
-        for (final key in legacyBox.keys) {
-          final dynamic legacyValue = legacyBox.get(key);
-          final entry = _convertToJournalEntry(legacyValue);
-          if (entry != null) {
-            await journalBox.put(entry.id, entry);
-            migratedCount++;
-          }
-        }
-        if (migratedCount > 0) {
-          debugPrint(
-            '[DataService] Migrated $migratedCount entries from "$legacyBoxName"',
-          );
-        }
-      }
-    } catch (e) {
-      debugPrint('[DataService] Error migrating from "$legacyBoxName": $e');
-    }
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) return;
+    await migrateOwnedLegacyBox(
+      journalBox,
+      'journal_$uid',
+      _convertToJournalEntry,
+    );
   }
 
   Future<void> _scoreMissingSentiment(Box<JournalEntry> journalBox) async {
@@ -330,7 +298,7 @@ class DataService {
 
   JournalEntry? _convertToJournalEntry(dynamic value) {
     if (value is JournalEntry) {
-      return value;
+      return JournalEntry.fromJson(value.toJson());
     }
     if (value is Map) {
       try {
@@ -409,19 +377,42 @@ class DataService {
   // Audio entries - local with user scoping.
   // If the user-specific box is empty, try to fall back to a legacy shared box.
   Future<Box<AudioEntry>> getAudioBox({bool syncCloud = true}) async {
-    final boxName = _currentUserId == null
+    final owner = _currentUserId;
+    final boxName = owner == null
         ? '${_sharedAudioBoxName}_secure'
-        : 'audio_secure_$_currentUserId';
+        : 'audio_secure_$owner';
     final audioBox = await Hive.openBox<AudioEntry>(
       boxName,
       encryptionCipher: HiveAesCipher(
-        await _encryptionService.hiveKeyForUser(_currentUserId),
+        await _encryptionService.hiveKeyForUser(owner),
       ),
     );
 
     if (audioBox.isEmpty) {
       await _migrateAudioData(audioBox);
     }
+    if (_currentUserId != owner) {
+      throw StateError('Account changed while opening audio storage');
+    }
+    for (final entry in audioBox.values.toList()) {
+      if (_currentUserId != owner) {
+        throw StateError('Account changed while protecting audio storage');
+      }
+      if (!entry.filePath.endsWith('.enc') &&
+          await localAudioExists(entry.filePath)) {
+        final sealed = await storeLocalAudio(
+          entry.filePath,
+          owner,
+          _encryptionService,
+        );
+        if (_currentUserId != owner) {
+          throw StateError('Account changed during local audio protection');
+        }
+        entry.filePath = sealed;
+        await audioBox.put(entry.id, entry);
+      }
+    }
+    await audioBox.flush();
     if (syncCloud && !_audioCloudInitialized) {
       await _loadAudioEntriesFromCloud(audioBox);
       await _retryQueuedAudioSync(audioBox);
@@ -492,134 +483,56 @@ class DataService {
     );
 
     await _migrateNaviBeaconSamples(beaconBox);
-    _beaconInitialized = true;
     return beaconBox;
   }
 
   Future<void> _migrateNaviBeaconSamples(
     Box<NaviBeaconSample> beaconBox,
   ) async {
-    if (_beaconInitialized) {
-      return;
-    }
-    await _migrateFromLegacyBeaconBox(beaconBox, _sharedBeaconBoxName);
-    if (_currentUserId != null) {
-      await _migrateFromLegacyBeaconBox(
-        beaconBox,
-        'navi_beacon_samples_$_currentUserId',
-      );
-    }
-  }
-
-  Future<void> _migrateFromLegacyBeaconBox(
-    Box<NaviBeaconSample> beaconBox,
-    String legacyBoxName,
-  ) async {
-    try {
-      final legacyBox = await Hive.openBox<dynamic>(legacyBoxName);
-      for (final key in legacyBox.keys) {
-        final dynamic legacyValue = legacyBox.get(key);
-        final entry = _convertToNaviBeaconSample(legacyValue);
-        if (entry != null) {
-          await beaconBox.put(entry.id, entry);
-        }
-      }
-    } catch (_) {
-      // No legacy beacon data available; ignore.
-    }
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) return;
+    await migrateOwnedLegacyBox(
+      beaconBox,
+      'navi_beacon_samples_$uid',
+      _convertToNaviBeaconSample,
+    );
   }
 
   Future<void> _migrateKeyboardSessionData(
     Box<KeyboardSessionEntry> keyboardBox,
   ) async {
-    await _migrateFromLegacyKeyboardBox(keyboardBox, _sharedKeyboardBoxName);
-    if (_currentUserId != null) {
-      await _migrateFromLegacyKeyboardBox(
-        keyboardBox,
-        'keyboard_sessions_$_currentUserId',
-      );
-    }
-  }
-
-  Future<void> _migrateFromLegacyKeyboardBox(
-    Box<KeyboardSessionEntry> keyboardBox,
-    String legacyBoxName,
-  ) async {
-    try {
-      final legacyBox = await Hive.openBox<dynamic>(legacyBoxName);
-      for (final key in legacyBox.keys) {
-        final dynamic legacyValue = legacyBox.get(key);
-        final entry = _convertToKeyboardSessionEntry(legacyValue);
-        if (entry != null) {
-          await keyboardBox.put(entry.id, entry);
-        }
-      }
-    } catch (_) {
-      // No legacy keyboard session data available; ignore.
-    }
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) return;
+    await migrateOwnedLegacyBox(
+      keyboardBox,
+      'keyboard_sessions_$uid',
+      _convertToKeyboardSessionEntry,
+    );
   }
 
   Future<void> _migrateEvaluationFeedbackData(
     Box<EvaluationFeedback> feedbackBox,
   ) async {
-    await _migrateFromLegacyFeedbackBox(feedbackBox, _sharedFeedbackBoxName);
-    if (_currentUserId != null) {
-      await _migrateFromLegacyFeedbackBox(
-        feedbackBox,
-        'evaluation_feedback_$_currentUserId',
-      );
-    }
-  }
-
-  Future<void> _migrateFromLegacyFeedbackBox(
-    Box<EvaluationFeedback> feedbackBox,
-    String legacyBoxName,
-  ) async {
-    try {
-      final legacyBox = await Hive.openBox<dynamic>(legacyBoxName);
-      for (final key in legacyBox.keys) {
-        final dynamic legacyValue = legacyBox.get(key);
-        if (legacyValue is EvaluationFeedback) {
-          await feedbackBox.put(legacyValue.id, legacyValue);
-        }
-      }
-    } catch (_) {
-      // No legacy feedback data available; ignore.
-    }
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) return;
+    await migrateOwnedLegacyBox(
+      feedbackBox,
+      'evaluation_feedback_$uid',
+      (value) => value is EvaluationFeedback
+          ? EvaluationFeedback.fromJson(value.toJson())
+          : null,
+    );
   }
 
   Future<void> _migrateAudioData(Box<AudioEntry> audioBox) async {
-    await _migrateFromLegacyAudioBox(audioBox, _legacyAudioBoxName);
-    await _migrateFromLegacyAudioBox(audioBox, _sharedAudioBoxName);
-    await _migrateFromLegacyAudioBox(audioBox, 'audio_local-test-user');
-    if (_currentUserId != null) {
-      await _migrateFromLegacyAudioBox(audioBox, 'audio_$_currentUserId');
-    }
-  }
-
-  Future<void> _migrateFromLegacyAudioBox(
-    Box<AudioEntry> audioBox,
-    String legacyBoxName,
-  ) async {
-    try {
-      final legacyBox = await Hive.openBox<dynamic>(legacyBoxName);
-      if (legacyBox.isNotEmpty) {
-        for (final key in legacyBox.keys) {
-          final dynamic legacyValue = legacyBox.get(key);
-          final entry = _convertToAudioEntry(legacyValue);
-          if (entry != null) {
-            await audioBox.put(entry.id, entry);
-          }
-        }
-      }
-    } catch (_) {
-      // No legacy data available; ignore.
-    }
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) return;
+    await migrateOwnedLegacyBox(audioBox, 'audio_$uid', _convertToAudioEntry);
   }
 
   AudioEntry? _convertToAudioEntry(dynamic value) {
     if (value is AudioEntry) {
-      return value;
+      return AudioEntry.fromJson(value.toJson());
     }
     if (value is Map) {
       try {
@@ -669,7 +582,7 @@ class DataService {
 
   KeyboardSessionEntry? _convertToKeyboardSessionEntry(dynamic value) {
     if (value is KeyboardSessionEntry) {
-      return value;
+      return KeyboardSessionEntry.fromJson(value.toJson());
     }
     if (value is Map) {
       try {
@@ -705,7 +618,7 @@ class DataService {
 
   NaviBeaconSample? _convertToNaviBeaconSample(dynamic value) {
     if (value is NaviBeaconSample) {
-      return value;
+      return NaviBeaconSample.fromJson(value.toJson());
     }
     if (value is Map) {
       try {
@@ -1030,12 +943,27 @@ class DataService {
     String passphrase,
     String recoveryKit,
   ) async {
-    await _encryptionService.importRecoveryKit(
-      _currentUserId,
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) {
+      throw StateError('Sign in before restoring a recovery kit');
+    }
+    final recovered = await _encryptionService.importRecoveryKit(
+      uid,
       passphrase,
       recoveryKit,
+      persist: false,
     );
-    await _publishCurrentCloudKeyring();
+    // Verify against the public cloud manifest before replacing a working local
+    // key. A wrong kit must not poison a previously initialized sync session.
+    final verified = await _cloudPersistence.publishAccountCloudKeyring(
+      uid,
+      recovered,
+    );
+    if (_currentUserId != uid) {
+      throw StateError('Account changed during recovery');
+    }
+    await _encryptionService.importCloudKeyringForUser(uid, verified);
+    _accountCloudKeyInitializedForUid = uid;
   }
 
   Future<Box<dynamic>?> _forecastBox() async {
@@ -1116,43 +1044,85 @@ class DataService {
   }
 
   Future<void> deleteMyData() async {
-    await (await betaSurveyRepository())?.deleteResponses();
-    await (await localResearchRepository())?.deleteResearchCopy();
     final uid = _currentUserId;
+    await (await betaSurveyRepository())?.deleteResponses();
+    if (_currentUserId != uid) {
+      throw StateError('Account changed during deletion');
+    }
+    await (await localResearchRepository())?.deleteResearchCopy();
+    if (_currentUserId != uid) {
+      throw StateError('Account changed during deletion');
+    }
     if (uid != null && uid.isNotEmpty) {
-      try {
-        await _ensureAccountCloudKey();
-        await _cloudPersistence.deleteUserData(uid);
-      } catch (e) {
-        debugPrint('[DataService] Cloud account data delete failed: $e');
+      await _cloudPersistence.deleteUserData(uid);
+      if (_currentUserId != uid) {
+        throw StateError('Account changed during deletion');
       }
-      try {
-        await http.delete(
-          Uri.parse('${BackendConfig.baseUrl}/data/delete'),
-          headers: await BackendConfig.getAuthHeaders(),
+      final headers =
+          await (_authHeaders?.call() ??
+              BackendConfig.getAuthHeaders(expectedUserId: uid));
+      if (_currentUserId != uid) {
+        throw StateError('Account changed during deletion');
+      }
+      final response = await (_backendClient?.delete ?? http.delete)(
+        Uri.parse('${BackendConfig.baseUrl}/data/delete'),
+        headers: headers,
+      ).timeout(const Duration(seconds: 60));
+      if (response.statusCode != 200) {
+        throw StateError(
+          'Backend deletion did not complete. Retry before deleting your account.',
         );
-      } catch (e) {
-        debugPrint('[DataService] Backend account data delete failed: $e');
       }
     }
 
-    final journalBox = await getJournalBox();
-    final audioBox = await getAudioBox();
-    final feedbackBox = await getEvaluationFeedbackBox();
-    final keyboardBox = await getKeyboardSessionBox();
-    final beaconBox = await getNaviBeaconSampleBox();
-    await (await _forecastBox())?.clear();
-    await journalBox.clear();
-    await audioBox.clear();
-    await feedbackBox.clear();
-    await keyboardBox.clear();
-    await beaconBox.clear();
+    if (_currentUserId != uid) {
+      throw StateError('Account changed during deletion');
+    }
+    // Existing local storage only: getters can trigger migration/background sync.
+    final key = await _encryptionService.hiveKeyForUser(uid);
+    Future<void> clearLocal<T>(String name, {bool audio = false}) async {
+      if (!await Hive.boxExists(name)) return;
+      final box = await Hive.openBox<T>(
+        name,
+        encryptionCipher: HiveAesCipher(key),
+      );
+      if (audio) {
+        for (final entry in box.values.cast<AudioEntry>().toList()) {
+          await deleteLocalAudio(entry.filePath);
+        }
+      }
+      await box.clear();
+      await box.flush();
+    }
+
+    await clearLocal<JournalEntry>(
+      uid == null ? '${_sharedJournalBoxName}_secure' : 'journal_secure_$uid',
+    );
+    await clearLocal<AudioEntry>(
+      uid == null ? '${_sharedAudioBoxName}_secure' : 'audio_secure_$uid',
+      audio: true,
+    );
+    await clearLocal<EvaluationFeedback>(
+      uid == null
+          ? '${_sharedFeedbackBoxName}_secure'
+          : 'evaluation_feedback_secure_$uid',
+    );
+    await clearLocal<KeyboardSessionEntry>(
+      uid == null
+          ? '${_sharedKeyboardBoxName}_secure'
+          : 'keyboard_sessions_secure_$uid',
+    );
+    await clearLocal<NaviBeaconSample>(
+      uid == null
+          ? '${_sharedBeaconBoxName}_secure'
+          : 'navi_beacon_samples_secure_$uid',
+    );
+    if (uid != null) await clearLocal<dynamic>('forecast_history_secure_$uid');
     await SettingsService.resetPrivacyControls();
     _journalCloudInitialized = false;
     _audioCloudInitialized = false;
     _feedbackCloudInitialized = false;
     _keyboardCloudInitialized = false;
-    _beaconInitialized = false;
   }
 
   Future<void> deleteJournalEntry(JournalEntry entry) async {
@@ -1163,12 +1133,7 @@ class DataService {
     if (!SettingsService.cloudSyncEnabled) {
       return;
     }
-    try {
-      await _ensureAccountCloudKey();
-      await _cloudPersistence.deleteJournalEntry(uid, entry.id);
-    } catch (e) {
-      debugPrint('[DataService] Journal cloud delete failed: $e');
-    }
+    await _cloudPersistence.deleteJournalEntry(uid, entry.id);
   }
 
   Future<void> deleteAudioEntry(AudioEntry entry) async {
@@ -1179,12 +1144,7 @@ class DataService {
     if (!SettingsService.cloudSyncEnabled) {
       return;
     }
-    try {
-      await _ensureAccountCloudKey();
-      await _cloudPersistence.deleteAudioEntry(uid, entry.id);
-    } catch (e) {
-      debugPrint('[DataService] Audio cloud delete failed: $e');
-    }
+    await _cloudPersistence.deleteAudioEntry(uid, entry.id);
   }
 
   Future<void> deleteKeyboardSession(KeyboardSessionEntry entry) async {

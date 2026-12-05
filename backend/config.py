@@ -222,13 +222,10 @@ def config_check() -> dict[str, Any]:
         "OPENAI_API_KEY": "OPENAI_API_KEY_SECRET",
         "WHOOP_CLIENT_ID": "WHOOP_CLIENT_ID_SECRET",
         "WHOOP_CLIENT_SECRET": "WHOOP_CLIENT_SECRET_SECRET",
-        "WHOOP_TOKENS": "WHOOP_TOKENS_SECRET",
         "FITBIT_CLIENT_ID": "FITBIT_CLIENT_ID_SECRET",
         "FITBIT_CLIENT_SECRET": "FITBIT_CLIENT_SECRET_SECRET",
-        "FITBIT_TOKENS": "FITBIT_TOKENS_SECRET",
         "GOOGLE_HEALTH_CLIENT_ID": "GOOGLE_HEALTH_CLIENT_ID_SECRET",
         "GOOGLE_HEALTH_CLIENT_SECRET": "GOOGLE_HEALTH_CLIENT_SECRET_SECRET",
-        "GOOGLE_HEALTH_TOKENS": "GOOGLE_HEALTH_TOKENS_SECRET",
     }
     direct_secret_envs = {
         "OPENAI_API_KEY",
@@ -289,7 +286,6 @@ def config_check() -> dict[str, Any]:
             "OPENAI_API_KEY",
             "WHOOP_CLIENT_ID",
             "WHOOP_CLIENT_SECRET",
-            "WHOOP_TOKENS",
         }
         missing_refs = [
             label

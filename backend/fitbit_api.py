@@ -1,36 +1,28 @@
-import base64
-import hashlib
-import hmac
 import json
 import os
-import secrets
 import urllib.parse
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import requests
 
 try:
     from config import (
         SETTINGS,
-        SecretConfigError,
-        add_secret_version,
         normalize_env,
-        secret_json,
         secret_value,
     )
 except ModuleNotFoundError:
     from .config import (
         SETTINGS,
-        SecretConfigError,
-        add_secret_version,
         normalize_env,
-        secret_json,
         secret_value,
     )
 
-ROOT = Path(__file__).resolve().parent.parent
-TOKEN_PATH = ROOT / "navi_ml" / "tokens" / "fitbit_tokens.json"
+try:
+    from . import wearable_store
+except ImportError:
+    import wearable_store
+
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 HEALTH_API_BASE = "https://health.googleapis.com/v4"
@@ -79,40 +71,12 @@ def _configured() -> bool:
     return bool(_client_id() and _client_secret())
 
 
-def _ensure_token_dir():
-    TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-
 def _load_token_data():
-    secret_tokens = secret_json("GOOGLE_HEALTH_TOKENS_SECRET")
-    if secret_tokens is None:
-        secret_tokens = secret_json("FITBIT_TOKENS_SECRET")
-    if secret_tokens is not None:
-        return secret_tokens
-    if SETTINGS.environment == "production":
-        raise SecretConfigError(
-            "GOOGLE_HEALTH_TOKENS_SECRET or FITBIT_TOKENS_SECRET must be configured in production"
-        )
-    if not TOKEN_PATH.exists():
-        raise FileNotFoundError("Token file not found")
-    with open(TOKEN_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+    return wearable_store.load_tokens("google_health")
 
 
 def _save_token_data(token_data: dict):
-    token_secret = normalize_env(
-        os.getenv("GOOGLE_HEALTH_TOKENS_SECRET") or os.getenv("FITBIT_TOKENS_SECRET")
-    )
-    if token_secret:
-        add_secret_version(token_secret, json.dumps(token_data))
-        return
-    if SETTINGS.environment == "production":
-        raise SecretConfigError(
-            "GOOGLE_HEALTH_TOKENS_SECRET or FITBIT_TOKENS_SECRET must be configured in production"
-        )
-    _ensure_token_dir()
-    with open(TOKEN_PATH, "w", encoding="utf-8") as f:
-        json.dump(token_data, f, indent=2)
+    wearable_store.save_tokens("google_health", token_data)
 
 
 def _validate_fitbit_config() -> None:
@@ -137,43 +101,12 @@ def _state_signing_key() -> str:
     return key
 
 
-def _sign_state_payload(payload: str) -> str:
-    digest = hmac.new(
-        _state_signing_key().encode("utf-8"),
-        payload.encode("utf-8"),
-        hashlib.sha256,
-    ).digest()
-    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-
-
 def generate_fitbit_state() -> str:
-    issued_at = int(datetime.now(timezone.utc).timestamp())
-    nonce = secrets.token_urlsafe(16)
-    payload = f"{issued_at}.{nonce}"
-    return f"{payload}.{_sign_state_payload(payload)}"
+    return wearable_store.issue_state("google_health", _state_signing_key())
 
 
-def validate_fitbit_state(state: str) -> None:
-    parts = state.split(".")
-    if len(parts) != 3:
-        raise ValueError("Invalid state parameter")
-
-    issued_at_raw, nonce, signature = parts
-    if not issued_at_raw or not nonce or not signature:
-        raise ValueError("Invalid state parameter")
-
-    try:
-        issued_at = int(issued_at_raw)
-    except ValueError as exc:
-        raise ValueError("Invalid state parameter") from exc
-
-    now = int(datetime.now(timezone.utc).timestamp())
-    if issued_at > now + 60 or now - issued_at > STATE_MAX_AGE_SECONDS:
-        raise ValueError("Expired state parameter")
-
-    expected_signature = _sign_state_payload(f"{issued_at_raw}.{nonce}")
-    if not hmac.compare_digest(signature, expected_signature):
-        raise ValueError("Invalid state parameter")
+def validate_fitbit_state(state: str) -> dict:
+    return wearable_store.validate_state(state, "google_health", _state_signing_key())
 
 
 def _token_is_expired(token_data: dict) -> bool:
@@ -439,6 +372,7 @@ def _sync_active_zone_minutes(day_iso: str) -> float | None:
     return sum(values) if values else None
 
 
+@wearable_store.scoped
 def sync_google_health_day(day_iso: str) -> dict:
     sleep_hours, sleep_efficiency = _sync_sleep_metrics(day_iso)
     return {
@@ -461,6 +395,7 @@ def sync_google_health_day(day_iso: str) -> dict:
     }
 
 
+@wearable_store.scoped
 def generate_fitbit_auth_url(redirect_uri: str | None = None) -> str:
     _validate_fitbit_config()
 
@@ -485,6 +420,7 @@ def generate_fitbit_auth_url(redirect_uri: str | None = None) -> str:
     return f"{AUTH_URL}?{urllib.parse.urlencode(params)}"
 
 
+@wearable_store.callback("google_health", _state_signing_key)
 def handle_fitbit_callback(code: str, state: str, redirect_uri: str | None = None) -> dict:
     validate_fitbit_state(state)
 
@@ -518,6 +454,7 @@ def handle_fitbit_callback(code: str, state: str, redirect_uri: str | None = Non
     return tokens
 
 
+@wearable_store.scoped
 def get_fitbit_status() -> dict:
     configured = _configured()
     if not configured:

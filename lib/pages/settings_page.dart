@@ -797,12 +797,11 @@ class _SettingsPageState extends State<SettingsPage> {
           ? ' Partial export: some remote data was unavailable. See export status before using it for analysis.'
           : '';
       final savedPath = await saveDataExport(exportJson);
-      await Clipboard.setData(ClipboardData(text: exportJson));
       if (!mounted) return;
       setState(() {
         _statusMessage = savedPath == null
-            ? 'Data export copied to clipboard.$warning'
-            : 'Data export saved to $savedPath and copied to clipboard.$warning';
+            ? 'Data export is ready to view.$warning'
+            : 'Data export saved to $savedPath.$warning';
       });
       await AnalyticsService.track(
         partial ? 'data_export_partial' : 'data_export_succeeded',
@@ -2091,6 +2090,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           label: const Text('Export my data'),
                         ),
                         const SizedBox(height: 8),
+                        const Text(
+                          'Cloud encryption keys stay on your devices. Save a recovery kit and keep its passphrase separately. Restore the kit on each new device before syncing. Backend analysis still requires server processing; it is not end-to-end encrypted.',
+                        ),
                         OutlinedButton.icon(
                           onPressed: _isManagingRecovery
                               ? null

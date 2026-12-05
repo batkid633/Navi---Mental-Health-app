@@ -14,7 +14,10 @@ service firebase.storage {
       allow read, delete: if ownsUserPath(userId);
       allow write: if ownsUserPath(userId)
         && request.resource.size < 25 * 1024 * 1024
-        && request.resource.contentType.matches('audio/.*');
+        && (request.resource.contentType.matches('audio/.*')
+          || (request.resource.contentType == 'application/octet-stream'
+            && request.resource.metadata.encryption == 'aes-256-gcm'
+            && request.resource.metadata.schemaVersion == '1'));
     }
   }
 }

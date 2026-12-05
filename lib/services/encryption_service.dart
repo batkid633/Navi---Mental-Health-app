@@ -98,11 +98,12 @@ class EncryptionService {
     });
   }
 
-  Future<void> importRecoveryKit(
+  Future<List<String>> importRecoveryKit(
     String? uid,
     String passphrase,
-    String recoveryKit,
-  ) async {
+    String recoveryKit, {
+    bool persist = true,
+  }) async {
     final decoded = jsonDecode(recoveryKit);
     if (decoded is! Map) {
       throw const FormatException('Recovery kit is not a JSON object');
@@ -127,11 +128,20 @@ class EncryptionService {
       throw const FormatException('Unsupported recovery kit algorithm');
     }
 
+    final iterations = _intFromJson(kdf['iterations'], _recoveryIterations);
+    final bits = _intFromJson(kdf['bits'], _recoveryKeyBits);
+    final salt = base64Decode(kdf['salt']?.toString() ?? '');
+    if (iterations < 100000 ||
+        iterations > 1000000 ||
+        bits != 256 ||
+        (salt.length != 12 && salt.length != 16)) {
+      throw const FormatException('Unsupported recovery key parameters');
+    }
     final wrappingKey = await _recoverySecretKey(
       passphrase.trim(),
-      salt: base64Decode(kdf['salt']?.toString() ?? ''),
-      iterations: _intFromJson(kdf['iterations'], _recoveryIterations),
-      bits: _intFromJson(kdf['bits'], _recoveryKeyBits),
+      salt: salt,
+      iterations: iterations,
+      bits: bits,
     );
     final cloudKeys = <String, List<int>>{};
     final keyring = kit['keyring'];
@@ -154,6 +164,10 @@ class EncryptionService {
       cloudKeys[base64Encode(cloudKey)] = cloudKey;
     }
     final importedKeys = cloudKeys.values.toList();
+    if (importedKeys.isEmpty) {
+      throw const FormatException('Recovery kit has no keys');
+    }
+    if (!persist) return importedKeys.map(base64Encode).toList();
 
     await _rememberCurrentCloudKeyAsLegacy(scopedUid, except: importedKeys);
     await _write(
@@ -164,6 +178,7 @@ class EncryptionService {
       ...importedKeys.skip(1),
       ...await _legacyCloudKeys(scopedUid),
     ]);
+    return importedKeys.map(base64Encode).toList();
   }
 
   Future<Map<String, dynamic>> encryptJson(
@@ -230,8 +245,14 @@ class EncryptionService {
     throw const FormatException('Encrypted payload is not a JSON object');
   }
 
-  Future<List<int>> encryptBytes(String? uid, List<int> bytes) async {
-    final secretKey = SecretKey(await _keyBytes('cloud_${_scope(uid)}'));
+  Future<List<int>> encryptBytes(
+    String? uid,
+    List<int> bytes, {
+    bool local = false,
+  }) async {
+    final secretKey = SecretKey(
+      await _keyBytes('${local ? 'audio' : 'cloud'}_${_scope(uid)}'),
+    );
     final nonce = _algorithm.newNonce();
     final secretBox = await _algorithm.encrypt(
       bytes,
@@ -251,7 +272,11 @@ class EncryptionService {
     );
   }
 
-  Future<List<int>> decryptBytes(String? uid, List<int> encryptedBytes) async {
+  Future<List<int>> decryptBytes(
+    String? uid,
+    List<int> encryptedBytes, {
+    bool local = false,
+  }) async {
     final decoded = jsonDecode(utf8.decode(encryptedBytes));
     if (decoded is! Map) {
       throw const FormatException('Encrypted bytes payload is not an object');
@@ -266,29 +291,53 @@ class EncryptionService {
     if (encryption['algorithm'] != algorithmName) {
       throw const FormatException('Unsupported encryption algorithm');
     }
-    final secretKey = SecretKey(await _keyBytes('cloud_${_scope(uid)}'));
-    return _algorithm.decrypt(
-      SecretBox(
-        base64Decode(encryption['ciphertext']?.toString() ?? ''),
-        nonce: base64Decode(encryption['nonce']?.toString() ?? ''),
-        mac: Mac(base64Decode(encryption['mac']?.toString() ?? '')),
-      ),
-      secretKey: secretKey,
+    final keys = local
+        ? [await _keyBytes('audio_${_scope(uid)}')]
+        : await _cloudKeysForDecrypt(_scope(uid));
+    Object? failure;
+    for (final key in keys) {
+      try {
+        return await _algorithm.decrypt(
+          SecretBox(
+            base64Decode(encryption['ciphertext']?.toString() ?? ''),
+            nonce: base64Decode(encryption['nonce']?.toString() ?? ''),
+            mac: Mac(base64Decode(encryption['mac']?.toString() ?? '')),
+          ),
+          secretKey: SecretKey(key),
+        );
+      } catch (error) {
+        failure = error;
+      }
+    }
+    throw failure ?? const FormatException('Unable to decrypt recording');
+  }
+
+  static final _deviceKeyWrites = <String, Future<List<int>>>{};
+  final _memoryKeyWrites = <String, Future<List<int>>>{};
+
+  Future<List<int>> _keyBytes(String purpose) {
+    final pending = _memoryStore == null ? _deviceKeyWrites : _memoryKeyWrites;
+    return pending.putIfAbsent(
+      purpose,
+      () => _loadOrCreateKey(purpose).whenComplete(() {
+        pending.remove(purpose);
+      }),
     );
   }
 
-  Future<List<int>> _keyBytes(String purpose) async {
+  Future<List<int>> _loadOrCreateKey(String purpose) async {
     final storageKey = 'navi_e2ee_key_$purpose';
     final existing = await _read(storageKey);
-    if (existing != null && existing.isNotEmpty) {
-      return base64Decode(existing);
-    }
-
+    if (existing != null && existing.isNotEmpty) return base64Decode(existing);
     final secretKey = await _algorithm.newSecretKey();
     final bytes = await secretKey.extractBytes();
     await _write(storageKey, base64Encode(bytes));
     return bytes;
   }
+
+  /// Persist before committing a manifest so an interrupted upgrade can resume.
+  Future<String> prepareCloudRotationKey(String? uid) async =>
+      base64Encode(await _keyBytes('staged_cloud_${_scope(uid)}'));
 
   Future<List<List<int>>> _cloudKeysForDecrypt(String scopedUid) async {
     final primary = await _keyBytes('cloud_$scopedUid');
@@ -297,6 +346,11 @@ class EncryptionService {
       if (key.length == 32) {
         keys[base64Encode(key)] = key;
       }
+    }
+    final staged = await _read('navi_e2ee_key_staged_cloud_$scopedUid');
+    if (staged != null && staged.isNotEmpty) {
+      final key = base64Decode(staged);
+      if (key.length == 32) keys[base64Encode(key)] = key;
     }
     return keys.values.toList();
   }

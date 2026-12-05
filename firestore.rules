@@ -68,7 +68,15 @@ service cloud.firestore {
       }
 
       match /profile/{docId} {
-        allow read, create, update, delete: if ownsUserDocument(userId);
+        allow read, delete: if ownsUserDocument(userId);
+        allow create, update: if ownsUserDocument(userId) &&
+          (docId != 'account_cloud_key' ||
+            (request.resource.data.keys().hasOnly(['format', 'algorithm', 'fingerprints', 'updatedAt']) &&
+             request.resource.data.format == 'navi-account-key-fingerprints-v2' &&
+             request.resource.data.algorithm == 'aes-256-gcm' &&
+             request.resource.data.fingerprints is list &&
+             request.resource.data.fingerprints.size() > 0 &&
+             request.resource.data.fingerprints.size() <= 100));
       }
 
       match /notification_devices/{deviceId} {

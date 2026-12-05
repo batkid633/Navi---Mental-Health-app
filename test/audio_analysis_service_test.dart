@@ -17,6 +17,29 @@ void main() {
         70,
         70,
       ], filename: 'private-name.wav');
+  test('account change during file loading cancels the upload', () async {
+    var allowed = true;
+    var uploads = 0;
+    final client = MockClient((_) async {
+      uploads++;
+      return http.Response('{}', 200);
+    });
+    final result = await AudioAnalysisService.analyzeAudio(
+      'synthetic',
+      consentGranted: true,
+      endpoint: endpoint,
+      authHeaders: auth,
+      stillAuthorized: () => allowed,
+      loadFile: (_) async {
+        allowed = false;
+        return http.MultipartFile.fromBytes('file', [1, 2, 3]);
+      },
+      client: client,
+    );
+    expect(result['error'], contains('Account changed'));
+    expect(uploads, 0);
+    client.close();
+  });
   test('no consent means no file, authentication, or network access', () async {
     final result = await AudioAnalysisService.analyzeAudio(
       'private-path',

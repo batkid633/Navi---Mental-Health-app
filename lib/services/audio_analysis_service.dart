@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:async';
 import 'package:http/http.dart' as http;
 import '../config/backend_config.dart';
-import '../utils/audio_multipart.dart';
+import '../utils/audio_bytes.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 class AudioAnalysisService {
   static Future<Map<String, dynamic>> analyzeAudio(
@@ -13,6 +14,7 @@ class AudioAnalysisService {
     http.Client? client,
     Future<Map<String, String>> Function()? authHeaders,
     Future<http.MultipartFile> Function(String)? loadFile,
+    bool Function()? stillAuthorized,
     Duration timeout = const Duration(seconds: 90),
   }) async {
     // No file access, authentication, or networking before explicit consent.
@@ -32,12 +34,33 @@ class AudioAnalysisService {
       if (!(headers['Authorization'] ?? '').startsWith('Bearer ')) {
         return {'error': 'Sign in again before analyzing this recording.'};
       }
-      final file = await (loadFile ?? audioMultipartFileFromPath)(audioPath);
+      if (stillAuthorized != null && !stillAuthorized()) {
+        return {
+          'error':
+              'Account changed. Confirm permission again before uploading.',
+        };
+      }
+      final file = loadFile != null
+          ? await loadFile(audioPath)
+          : http.MultipartFile.fromBytes(
+              'file',
+              await readAudioBytes(
+                audioPath,
+                userId: FirebaseAuth.instance.currentUser?.uid,
+              ),
+              filename: 'recording.wav',
+            );
       if (file.length == 0) return {'error': 'This recording is empty.'};
       if (file.length > 25 * 1024 * 1024) {
         return {
           'error':
               'This recording exceeds the 25 MB analysis limit. Try a shorter recording.',
+        };
+      }
+      if (stillAuthorized != null && !stillAuthorized()) {
+        return {
+          'error':
+              'Account changed. Confirm permission again before uploading.',
         };
       }
       final request = http.MultipartRequest('POST', uri)

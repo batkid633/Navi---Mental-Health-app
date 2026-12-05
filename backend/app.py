@@ -808,7 +808,11 @@ def export_my_backend_data(current_user: CurrentUser = Depends(get_current_user)
 
 @app.delete("/data/delete")
 def delete_my_backend_data(current_user: CurrentUser = Depends(get_current_user)):
-    result = delete_user_runtime_data(current_user.uid)
+    try:
+        result = delete_user_runtime_data(current_user.uid)
+    except Exception:
+        logger.exception("account_data_delete_incomplete")
+        raise HTTPException(status_code=503, detail="Data deletion is incomplete; keep the account and retry")
     return {
         "user_id": current_user.uid,
         "deleted_at": datetime.utcnow().isoformat() + "Z",
@@ -1228,7 +1232,7 @@ def whoop_connect(
     try:
         redirect_base = str(request.base_url).rstrip('/')
         redirect_uri = whoop_api.resolve_whoop_redirect_uri(redirect_base)
-        auth_url = whoop_api.generate_whoop_auth_url(redirect_uri)
+        auth_url = whoop_api.generate_whoop_auth_url(redirect_uri, user_id=current_user.uid)
         return {
             "auth_url": auth_url,
             "redirect_uri": redirect_uri,
@@ -1240,7 +1244,7 @@ def whoop_connect(
 @app.get("/whoop/status")
 def whoop_status(current_user: CurrentUser = Depends(get_current_user)):
     try:
-        return whoop_api.get_whoop_status()
+        return whoop_api.get_whoop_status(user_id=current_user.uid)
     except Exception:
         logger.exception("whoop_status_failed")
         raise HTTPException(status_code=500, detail="WHOOP status failed")
@@ -1253,7 +1257,7 @@ def fitbit_connect(
     try:
         redirect_base = str(request.base_url).rstrip('/')
         redirect_uri = fitbit_api.resolve_fitbit_redirect_uri(redirect_base)
-        auth_url = fitbit_api.generate_fitbit_auth_url(redirect_uri)
+        auth_url = fitbit_api.generate_fitbit_auth_url(redirect_uri, user_id=current_user.uid)
         return {
             "auth_url": auth_url,
             "redirect_uri": redirect_uri,
@@ -1270,7 +1274,7 @@ def fitbit_connect(
 @app.get("/fitbit/status")
 def fitbit_status(current_user: CurrentUser = Depends(get_current_user)):
     try:
-        return fitbit_api.get_fitbit_status()
+        return fitbit_api.get_fitbit_status(user_id=current_user.uid)
     except Exception:
         logger.exception("fitbit_status_failed")
         raise HTTPException(status_code=500, detail="Fitbit status failed")
@@ -1485,7 +1489,7 @@ def whoop_sync_daily_metrics(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     try:
-        metric_rows = whoop_api.fetch_daily_metrics(days)
+        metric_rows = whoop_api.fetch_daily_metrics(days, user_id=current_user.uid)
         result = _merge_biometric_metrics_into_user_dataset(
             current_user.uid,
             metric_rows,
@@ -1531,7 +1535,7 @@ def google_health_sync_daily_metrics(
 
     try:
         metric_rows = [
-            fitbit_api.sync_google_health_day(day_value)
+            fitbit_api.sync_google_health_day(day_value, user_id=current_user.uid)
             for day_value in day_values
         ]
         result = _merge_biometric_metrics_into_user_dataset(

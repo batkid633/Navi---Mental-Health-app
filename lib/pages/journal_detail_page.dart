@@ -60,10 +60,21 @@ class _JournalDetailPageState extends State<JournalDetailPage> {
   }
 
   Future<void> _delete() async {
-    await widget.dataService.deleteJournalEntry(entry);
-    await journalBox.delete(entry.id);
-    if (!mounted) return;
-    Navigator.pop(context);
+    try {
+      await widget.dataService.deleteJournalEntry(entry);
+      await journalBox.delete(entry.id);
+      if (!mounted) return;
+      Navigator.pop(context);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Deletion did not complete. Your entry is still saved; retry when connected.',
+          ),
+        ),
+      );
+    }
   }
 
   @override

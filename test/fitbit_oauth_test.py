@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import unittest
 import urllib.parse
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -11,6 +12,17 @@ if str(ROOT) not in sys.path:
 
 
 class FitbitOAuthTest(unittest.TestCase):
+    def setUp(self):
+        self.documents = {}
+        from backend import wearable_store
+        owner = self
+        class Document:
+            def set(self, value, merge=False):
+                owner.documents.setdefault(wearable_store.current_user(), {}).update(value)
+        self.document_patch = patch.object(wearable_store, '_document', return_value=Document())
+        self.document_patch.start()
+        self.addCleanup(self.document_patch.stop)
+
     def _load_fitbit_api(self, redirect_uri=None):
         if redirect_uri is None:
             os.environ.pop("GOOGLE_HEALTH_REDIRECT_URI", None)
@@ -31,7 +43,7 @@ class FitbitOAuthTest(unittest.TestCase):
         )
         fitbit_api = self._load_fitbit_api(redirect_uri)
 
-        auth_url = fitbit_api.generate_fitbit_auth_url()
+        auth_url = fitbit_api.generate_fitbit_auth_url(user_id="synthetic-user")
         parsed = urllib.parse.urlparse(auth_url)
         query = urllib.parse.parse_qs(parsed.query)
 
@@ -50,7 +62,8 @@ class FitbitOAuthTest(unittest.TestCase):
 
     def test_signed_state_validates_after_module_reload(self):
         fitbit_api = self._load_fitbit_api()
-        state = fitbit_api.generate_fitbit_state()
+        with fitbit_api.wearable_store.user_scope("synthetic-user"):
+            state = fitbit_api.generate_fitbit_state()
 
         reloaded_fitbit_api = importlib.reload(fitbit_api)
         reloaded_fitbit_api._client_secret = lambda: "test-fitbit-client-secret"
@@ -107,7 +120,7 @@ class FitbitOAuthTest(unittest.TestCase):
             }
         ]
 
-        row = fitbit_api.sync_google_health_day("2026-06-04")
+        row = fitbit_api.sync_google_health_day("2026-06-04", user_id="synthetic-user")
 
         self.assertEqual(row["date"], "2026-06-04")
         self.assertEqual(row["sleep_hours"], 7)

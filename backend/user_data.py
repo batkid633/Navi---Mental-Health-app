@@ -76,9 +76,19 @@ def _feature_collection(user_id: str):
     return (
         firestore.client()
         .collection("users")
-        .document(user_storage_key(user_id))
+        .document(user_id)
         .collection("backend_ml_features")
     )
+
+
+def _feature_collections(user_id):
+    canonical = _feature_collection(user_id)
+    if canonical is None:
+        raise RuntimeError("Firebase is unavailable; feature operation cannot be confirmed")
+    from firebase_admin import firestore
+    legacy = (firestore.client().collection("users").document(user_storage_key(user_id))
+              .collection("backend_ml_features"))
+    return [legacy, canonical]
 
 
 def persist_user_feature_records(user_id: str, records: list[dict[str, Any]]) -> int:
@@ -101,12 +111,8 @@ def persist_user_feature_records(user_id: str, records: list[dict[str, Any]]) ->
 
 
 def hydrate_user_dataset_from_firestore(user_id: str) -> bool:
-    collection = _feature_collection(user_id)
-    if collection is None:
-        return False
-
     try:
-        docs = list(collection.stream())
+        docs = [doc for collection in _feature_collections(user_id) for doc in collection.stream()]
     except Exception:
         return False
     if not docs:
@@ -116,7 +122,7 @@ def hydrate_user_dataset_from_firestore(user_id: str) -> bool:
     if not rows:
         return False
 
-    df = model_dataset_frame(rows)
+    df = model_dataset_frame(rows).drop_duplicates(subset=["date"], keep="last")
     if "date" not in df.columns:
         return False
 
@@ -165,13 +171,9 @@ def export_user_runtime_data(user_id: str) -> dict[str, Any]:
             )
 
     firestore_features: dict[str, Any] = {}
-    collection = _feature_collection(user_id)
-    if collection is not None:
-        try:
-            for doc in collection.stream():
-                firestore_features[doc.id] = _json_safe(doc.to_dict())
-        except Exception:
-            firestore_features = {}
+    for collection in _feature_collections(user_id):
+        for doc in collection.stream():
+            firestore_features[doc.id] = _json_safe(doc.to_dict())
 
     return {
         "runtime_files": files,
@@ -185,20 +187,21 @@ def delete_user_runtime_data(user_id: str) -> dict[str, Any]:
     resolved_user_data_dir = USER_DATA_DIR.resolve()
     if resolved_user_data_dir not in resolved_runtime_dir.parents:
         raise RuntimeError("Refusing to delete path outside user runtime data")
-    deleted_runtime_dir = runtime_dir.exists()
-    if runtime_dir.exists():
-        shutil.rmtree(runtime_dir)
-
+    # Delete remote copies first. Propagate failures so clients retain their
+    # account/local data and can retry; never report a swallowed failure as zero.
     deleted_feature_docs = 0
-    collection = _feature_collection(user_id)
-    if collection is not None:
-        try:
-            for doc in collection.stream():
-                doc.reference.delete()
-                deleted_feature_docs += 1
-        except Exception:
-            deleted_feature_docs = 0
-
+    for collection in _feature_collections(user_id):
+        for doc in collection.stream():
+            doc.reference.delete()
+            deleted_feature_docs += 1
+    from firebase_admin import firestore
+    client = firestore.client()
+    for doc in client.collection("users").document(user_id).collection("wearable_connections").stream():
+        doc.reference.delete()
+    client.collection("beta_feedback_snapshots").document(user_id).delete()
+    deleted_runtime_dir = runtime_dir.exists()
+    if deleted_runtime_dir:
+        shutil.rmtree(runtime_dir)
     return {
         "deleted_runtime_dir": deleted_runtime_dir,
         "deleted_feature_docs": deleted_feature_docs,

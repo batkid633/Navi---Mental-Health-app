@@ -11,8 +11,20 @@ class BackendConfig {
   static String get baseUrl => SettingsService.effectiveBaseUrl;
 
   /// Get auth headers for API requests
-  static Future<Map<String, String>> getAuthHeaders() async {
-    final token = await FirebaseAuth.instance.currentUser?.getIdToken();
+  static Future<Map<String, String>> getAuthHeaders({
+    String? expectedUserId,
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (expectedUserId != null && user?.uid != expectedUserId) {
+      throw StateError('Account changed before authenticating the request');
+    }
+    final token = await user?.getIdToken();
+    if (user?.uid != FirebaseAuth.instance.currentUser?.uid) {
+      throw StateError('Account changed while authenticating the request');
+    }
+    if (token != null && Uri.parse(baseUrl).scheme != 'https') {
+      throw StateError('Authenticated requests require an HTTPS backend');
+    }
     return {
       'Content-Type': 'application/json',
       if (token != null) 'Authorization': 'Bearer $token',

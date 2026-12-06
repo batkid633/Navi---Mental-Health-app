@@ -134,3 +134,29 @@ commit, push, merge, deploy, publish, or rewrite history unless the user request
 Before an authorized push, review the exact staged diff for secrets, personal data,
 generated files, and unrelated work. Never force-push or include unrelated user edits
 without explicit authorization. Report the branch, commit, and push result accurately.
+
+## Required regression gate after every code change
+
+After every completed code change, and before reporting completion, committing or
+pushing, run from the repository root:
+
+```bash
+python verification/run.py
+```
+
+In the prepared cloud environment, source `/workspace/.navi-tools/activate.sh`
+first. Follow `verification/README.md` to install missing prerequisites. The full
+gate includes source/analyzer checks, isolated synthetic backend tests, the entire
+Flutter suite, Chromium contracts, a web build, and Firebase emulator checks.
+
+Require `FULL GATE PASSED` and `complete: true` in the current run's summary. Partial
+`--only` runs, missing tools, skipped required emulator checks and old reports do
+not satisfy this requirement. Fix regressions and rerun the affected checks, then
+the full gate; never disable assertions or use production data/credentials to pass.
+Add meaningful regression tests for changed behavior and failure paths.
+
+Report actual passed/failed/skipped/unrun results and the report location. Passing
+unit/mocked tests does not certify physical devices, live OAuth, cloud deployment,
+clinical accuracy or every possible flow. When changes affect those boundaries,
+also follow `verification/DEVICE_CHECKS.md`; disclose unavailable device/integration
+checks explicitly. Continue to honor all data-access and deployment restrictions.

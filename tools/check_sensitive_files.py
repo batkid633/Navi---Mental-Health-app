@@ -1,4 +1,5 @@
-"""Read tracked source only; report suspected secrets by location, never value."""
+"""Report source credential locations, never values; ignored data is not opened."""
+import argparse
 from pathlib import Path
 import re
 import subprocess
@@ -16,9 +17,15 @@ def inspect_source(path, text):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--include-untracked', action='store_true')
+    args = parser.parse_args()
     findings = []
-    files = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
-    for name in filter(None, files):
+    command = ['git', 'ls-files', '--cached', '-z']
+    if args.include_untracked:
+        command.extend(['--others', '--exclude-standard'])
+    files = subprocess.check_output(command).decode().split('\0')
+    for name in sorted(set(filter(None, files))):
         path = Path(name)
         if ((path.name == '.env' or (path.name.startswith('.env.') and path.name not in {'.env.example', '.env.template', '.env.sample'})) or path.suffix in {'.pem', '.key', '.p12'}
                 or ('tokens' in path.parts and path.suffix == '.json')
@@ -26,7 +33,8 @@ def main():
             findings.append((name, 'sensitive file must not be tracked'))
             continue  # Do not open credential/data files.
         if (path.suffix not in {'.py', '.dart', '.js', '.cjs', '.yaml', '.yml', '.toml'}
-                or any(part in {'data', 'logs', 'models', 'build', '.dart_tool'} for part in path.parts)):
+                or any(part in {'data', 'logs', 'build', '.dart_tool', 'node_modules'} for part in path.parts)
+                or name.startswith('backend/ml/models/')):
             continue
         if path.is_file() and not path.is_symlink():
             findings.extend(inspect_source(name, path.read_text(encoding='utf-8')))

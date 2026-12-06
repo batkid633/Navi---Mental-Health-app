@@ -226,7 +226,8 @@ class ResearchSchemaAndAnalyticsTest(unittest.TestCase):
                         "sleep_hours": 7.25,
                         "sleep_efficiency": 91.0,
                         "resting_hr": 58.0,
-                        "hrv_rmssd": 72.0,
+                        "hrv_sdnn": 72.0,
+                        "normalization_version": "2.0.0",
                     }
                 ],
             },
@@ -244,7 +245,8 @@ class ResearchSchemaAndAnalyticsTest(unittest.TestCase):
             rows = list(csv.DictReader(handle))
         self.assertEqual(rows[0]["sleep_hours"], "7.25")
         self.assertEqual(rows[0]["resting_hr"], "58.0")
-        self.assertEqual(rows[0]["hrv_rmssd"], "72.0")
+        self.assertEqual(rows[0]["hrv_sdnn"], "72.0")
+        self.assertEqual(rows[0]["hrv_rmssd"], "")
 
     def _seed_daily_features_for_user(self, uid, sentiment):
         original_user = self.user

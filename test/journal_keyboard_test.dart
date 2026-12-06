@@ -33,10 +33,13 @@ void main() {
     await temporaryDirectory.delete(recursive: true);
   });
 
-  Future<void> showJournal(WidgetTester tester) async {
+  Future<void> showJournal(
+    WidgetTester tester, {
+    TargetPlatform platform = TargetPlatform.iOS,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(platform: TargetPlatform.iOS),
+        theme: ThemeData(platform: platform),
         home: Scaffold(
           appBar: AppBar(title: const Text('Navi')),
           body: JournalPage(dataService: _LocalDataService()),
@@ -97,4 +100,37 @@ void main() {
     await tester.pump();
     expect(tester.testTextInput.isVisible, isFalse);
   });
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    for (final size in [
+      const Size(360, 800),
+      const Size(768, 1024),
+      const Size(1440, 1000),
+    ]) {
+      testWidgets(
+        'journal draft survives keyboard dismissal on ${platform.name} at ${size.width}',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = size;
+          addTearDown(tester.view.resetDevicePixelRatio);
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetViewInsets);
+          await showJournal(tester, platform: platform);
+          await tester.enterText(
+            find.byType(TextField),
+            'Synthetic draft\nUnicode: café 🌿',
+          );
+          tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+          await tester.pump(const Duration(milliseconds: 250));
+          expect(tester.takeException(), isNull);
+          await tester.tap(find.byTooltip('Hide keyboard'));
+          await tester.pump();
+          expect(
+            find.text('Synthetic draft\nUnicode: café 🌿'),
+            findsOneWidget,
+          );
+          expect(tester.testTextInput.isVisible, false);
+        },
+      );
+    }
+  }
 }

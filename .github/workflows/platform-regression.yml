@@ -1,0 +1,56 @@
+name: Platform regression
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  full-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CI: 'true'
+      PYTHON_DOTENV_DISABLED: '1'
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      NLTK_DATA: ${{ github.workspace }}/verification/.results/nltk_data
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - name: Install system audio dependencies
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libsndfile1
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r backend/requirements.txt -r verification/requirements.txt
+          npm ci --prefix verification --ignore-scripts --no-audit --no-fund
+          python verification/bootstrap.py
+          flutter pub get --enforce-lockfile
+      - name: Run the required regression gate
+        run: python verification/run.py
+      - name: Preserve synthetic test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-regression-reports
+          if-no-files-found: warn
+          path: |
+            verification/.results/*/summary.json
+            verification/.results/*/*.log
+            verification/.results/*/*.xml
+            verification/.results/*/lcov.info

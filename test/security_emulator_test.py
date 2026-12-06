@@ -57,7 +57,9 @@ class ServerStoreEmulatorTest(unittest.TestCase):
                 try:
                     store.consume_state('whoop', data)
                     return True
-                except ValueError:
+                except ValueError as error:
+                    if str(error) != 'OAuth state was replaced or already used':
+                        raise
                     return False
         with ThreadPoolExecutor(max_workers=4) as executor:
             results = list(executor.map(consume, range(4)))

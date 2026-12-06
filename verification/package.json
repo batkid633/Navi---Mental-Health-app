@@ -1,0 +1,11 @@
+{
+  "name": "navi-regression-tooling",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Local demo-emulator tests only; never deploys",
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "5.0.0",
+    "firebase": "12.6.0",
+    "firebase-tools": "14.27.0"
+  }
+}

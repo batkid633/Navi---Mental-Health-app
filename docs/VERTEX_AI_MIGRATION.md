@@ -8,13 +8,26 @@ The v2 forecast's existing deterministic insight remains unchanged.
 
 ## Runtime configuration
 
-Set `LLM_PROVIDER=vertex`, `VERTEX_PROJECT_ID`, `VERTEX_LOCATION=us-central1`, and
-`VERTEX_MODEL=gemini-2.5-flash-lite`. Confirm model availability, lifecycle and quotas in
-the chosen region before rollout; the low-cost model is allowlisted in source; changing it requires review and tests. The request disables thinking for the selected Flash model; a
-replacement must support this option or the transport configuration must be reviewed. Unset provider (or `LLM_PROVIDER=local`) uses the local supportive
-fallback. No automatic OpenAI fallback exists, even if old keys remain configured.
-Production templates contain these settings. Existing OpenAI secret resources are
-not deleted by this change; remove obsolete bindings separately after rollout.
+Set `LLM_PROVIDER=vertex`, `VERTEX_PROJECT_ID`, `VERTEX_LOCATION=global`, and
+`VERTEX_MODEL=gemini-3.1-flash-lite`. The global URL is
+`https://aiplatform.googleapis.com/v1/projects/PROJECT/locations/global/publishers/google/models/gemini-3.1-flash-lite:generateContent`.
+The Cloud Run service may stay in `us-central1`; the inference location is separate.
+Global routing is explicit and does not guarantee US-only processing or residency.
+Review consent/privacy disclosures before routing any real health summaries globally.
+No implicit regional-to-global fallback exists. The source retains the prior
+Gemini 2.5 Flash-Lite regional request shape for compatibility; this does not prove
+that older model is still accessible. Gemini 3.1 Flash-Lite requires explicit
+`global` selection in this integration, and uses `thinkingConfig.thinkingLevel=MINIMAL`
+instead of the older `thinkingBudget` setting. Other models and arbitrary hosts
+remain rejected before allowance reservation. Live schema/model validation remains
+required; mocked tests are not proof of provider acceptance.
+
+Unset provider (or `LLM_PROVIDER=local`) uses the local supportive fallback.
+No automatic OpenAI fallback exists, even if old keys remain configured.
+Production templates contain the global 3.1 configuration. Existing OpenAI secret
+resources are not deleted by this change; remove obsolete bindings separately.
+Non-success provider errors expose only HTTP status and a validated error enum;
+provider messages, bodies, headers and prompt contents are not included.
 
 The backend uses Application Default Credentials from Cloud Run's attached service
 account. Do not create/download service-account keys or add credentials to Flutter.
@@ -25,7 +38,7 @@ turning on production inference. This is not end-to-end encrypted inference.
 
 ## Owner rollout checklist
 
-1. Select the billing project and regional model; enable `aiplatform.googleapis.com`.
+1. Select the billing project and model/location; enable `aiplatform.googleapis.com`.
    These actions incur GCP charges and require an authorized cloud operator.
 2. Grant only the backend runtime service account Vertex inference access in that
    project (standard starting role: `roles/aiplatform.user`; assess a custom role
@@ -37,7 +50,7 @@ turning on production inference. This is not end-to-end encrypted inference.
    it includes unrelated resources. Use the env file with the reviewed pipeline.
 4. With synthetic accounts, exercise authenticated `/predict/tomorrow` on the v1
    path; v2 deliberately uses its existing deterministic insight. Verify both a
-   successful regional generation and local fallback under denied access/quota/
+   successful global generation and local fallback under denied access/quota/
    timeout. Confirm unauthenticated requests remain rejected. Do not log prompts,
    model responses or auth headers. Mocked tests do not prove live model quality.
 5. Review supportive language and prediction alignment, then gradually move traffic.
@@ -50,12 +63,22 @@ Vertex managed inference scales independently of Cloud Run. Each call has an
 explicit timeout, a 512-token output cap, no generation retries, no redirects, and
 falls back locally on provider errors, blocked responses or truncated generation.
 The owner's target is **no more than $3 USD/month additional spend**. This is a
-cost-control target, not a guaranteed GCP invoice cap. This patch permits only
-`gemini-2.5-flash-lite`, at most 8,000 UTF-8 bytes of prompt, 512 output tokens,
-and no thinking. Current official pricing could not be fetched in this environment
-(HTTP 403), so no verified dollar estimate is asserted. Confirm the regional price
-before enabling. If 200 maximum-size attempts cost more than $2 at the verified
-price, lower the monthly limit; leave at least $1 of the target for overhead.
+cost-control target, not a guaranteed GCP invoice cap. The selected
+`gemini-3.1-flash-lite` request permits at most 8,000 UTF-8 bytes of prompt,
+512 output tokens and minimal thinking. The legacy regional 2.5 model remains
+allowlisted for existing configurations, with thinking disabled. UTF-8 bytes are
+not a measured token count; output-token handling and thinking must also be
+confirmed with the current provider contract.
+
+The owner supplied a Google search summary quoting standard pricing of $0.25 per
+million input tokens and $1.50 per million output tokens for 3.1 Flash-Lite.
+These rates have NOT been independently verified against Google's official price
+sheet. As an illustration at those rates, 200 calls with 8,000 input tokens and
+512 billed output tokens each would cost approximately $0.55 in inference charges.
+This is an estimate using assumed token counts, not a dollar spending cap. Verify
+current official rates and billable thinking/output limits before production;
+leave room within the $3 target for infrastructure, storage, logging and taxes.
+Do not treat the search summary's billing/error statements as a verified contract.
 
 A Firestore transaction reserves a slot **before** provider authentication/call.
 All replicas, workers, revisions and models share `_navi_llm_budget/YYYY-MM` in the
@@ -97,7 +120,7 @@ repeat paid inference; fallback results may remain cached under existing behavio
 ## Validation
 
 Run `python verification/run.py` after activating the prepared tools. The suite
-mocks Google authentication and HTTP, validates prompt privacy, regional routing,
+mocks Google authentication and HTTP, validates prompt privacy, explicit global and legacy regional routing,
 timeouts, output/error handling and existing client contracts. No Google identity,
 real records or paid inference is needed. Real GCP deployment/load checks remain
 separate operator steps. No IAM changes, API activation or deployment are performed
@@ -146,7 +169,7 @@ With `NAVI_APPROVED_IMAGE` set to that image's immutable digest, stage a revisio
 ```bash
 gcloud run deploy "$NAVI_SERVICE" --project="$NAVI_PROJECT" --region="$NAVI_REGION" \
   --image="$NAVI_APPROVED_IMAGE" --no-traffic \
-  --update-env-vars="LLM_PROVIDER=vertex,VERTEX_PROJECT_ID=$NAVI_PROJECT,VERTEX_LOCATION=$NAVI_REGION,VERTEX_MODEL=gemini-2.5-flash-lite,LLM_MONTHLY_CALL_LIMIT=200,LLM_DAILY_CALL_LIMIT=20"
+  --update-env-vars="LLM_PROVIDER=vertex,VERTEX_PROJECT_ID=$NAVI_PROJECT,VERTEX_LOCATION=global,VERTEX_MODEL=gemini-3.1-flash-lite,LLM_MONTHLY_CALL_LIMIT=200,LLM_DAILY_CALL_LIMIT=20"
 ```
 
 This preserves unrelated environment variables, authentication and existing
@@ -156,3 +179,23 @@ normal release process. Keep a prior revision for rollback; avoid copying secret
 from service descriptions. Do not call the actual forecast against real user data
 as a smoke test. Live CLI configuration/deployment, pricing and model quality remain
 **unrun/unverified** until an identity and an approved build artifact are available.
+
+## Owner-reported staging checks and remaining work
+
+The owner reported that source commit `6f159b7` built successfully and staged as
+`navi-backend-00018-kuw` with zero production traffic, while
+`navi-backend-v2exp-20261117` retained 100%. Health/readiness returned 200 and an
+unauthenticated prediction returned 401. A synthetic job first revealed missing
+Firestore transaction permissions for the attached runtime account. After the
+owner's IAM correction, it reached Vertex and received 404 for the 2.5 model at
+`us-central1`. Catalog listing succeeded after explicitly selecting the CLI quota
+project; catalog `CAN_PREDICT` alone does not certify regional/project access.
+
+This correction needs a fresh source-only image and zero-traffic revision with
+`VERTEX_MODEL=gemini-3.1-flash-lite` and `VERTEX_LOCATION=global`. Changing only
+environment variables on the old image will fail its old allowlist/location checks.
+Retain the existing Firestore counter namespace so rebuilds do not reset usage.
+Use fabricated inputs and the actual runtime identity for the next synthetic smoke
+test; do not read real journal/user records. Verify live model/payload acceptance,
+current pricing and global-routing suitability before moving production traffic.
+The Google API to enable remains `aiplatform.googleapis.com`.

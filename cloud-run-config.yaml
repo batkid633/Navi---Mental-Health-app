@@ -44,9 +44,9 @@ spec:
         - name: VERTEX_PROJECT_ID
           value: "project-bc878e6c-6f53-4f24-88a"
         - name: VERTEX_LOCATION
-          value: "us-central1"
+          value: "global"
         - name: VERTEX_MODEL
-          value: "gemini-2.5-flash-lite"
+          value: "gemini-3.1-flash-lite"
         - name: LLM_MONTHLY_CALL_LIMIT
           value: "200"
         - name: LLM_DAILY_CALL_LIMIT
@@ -181,9 +181,9 @@ spec:
         - name: VERTEX_PROJECT_ID
           value: "project-bc878e6c-6f53-4f24-88a"
         - name: VERTEX_LOCATION
-          value: "us-central1"
+          value: "global"
         - name: VERTEX_MODEL
-          value: "gemini-2.5-flash-lite"
+          value: "gemini-3.1-flash-lite"
         - name: LLM_MONTHLY_CALL_LIMIT
           value: "200"
         - name: LLM_DAILY_CALL_LIMIT

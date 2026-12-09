@@ -6,7 +6,7 @@ from backend.ml import llm_insights as insights
 from backend.ml import vertex_insights as vertex
 
 ENV = {'LLM_PROVIDER': 'vertex', 'VERTEX_PROJECT_ID': 'synthetic-project',
-       'VERTEX_LOCATION': 'us-central1', 'VERTEX_MODEL': 'gemini-2.5-flash-lite'}
+       'VERTEX_LOCATION': 'global', 'VERTEX_MODEL': 'gemini-3.1-flash-lite'}
 
 
 class VertexInsightsTest(unittest.TestCase):
@@ -55,7 +55,7 @@ class VertexInsightsTest(unittest.TestCase):
             with patch.object(insights, 'generate_text', side_effect=RuntimeError('synthetic failure')):
                 self.assertIn('Likely stable', insights.generate_insight({}))
 
-    def test_authenticated_regional_transport_and_limits(self):
+    def test_authenticated_global_transport_and_limits(self):
         session = MagicMock()
         response = session.__enter__.return_value.post.return_value
         response.status_code = 200
@@ -65,11 +65,49 @@ class VertexInsightsTest(unittest.TestCase):
             auth.assert_called_once()
             self.assertEqual(transport.call_args.kwargs['max_refresh_attempts'], 0)
             call = session.__enter__.return_value.post.call_args
-            self.assertTrue(call.args[0].startswith('https://us-central1-aiplatform.googleapis.com/v1/projects/synthetic-project/'))
+            self.assertEqual(call.args[0], 'https://aiplatform.googleapis.com/v1/projects/synthetic-project/locations/global/publishers/google/models/gemini-3.1-flash-lite:generateContent')
             self.assertEqual(call.kwargs['timeout'], 15)
             self.assertFalse(call.kwargs['allow_redirects'])
             self.assertEqual(call.kwargs['json']['generationConfig']['maxOutputTokens'], 512)
-            self.assertEqual(call.kwargs['json']['generationConfig']['thinkingConfig']['thinkingBudget'], 0)
+            self.assertEqual(call.kwargs['json']['generationConfig']['thinkingConfig'], {'thinkingLevel': 'MINIMAL'})
+
+    def test_legacy_regional_transport_stays_regional(self):
+        session = MagicMock()
+        response = session.__enter__.return_value.post.return_value
+        response.status_code = 200
+        response.json.return_value = {'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': 'Stable.'}]}}]}
+        with patch.dict(os.environ, {**ENV, 'VERTEX_MODEL': 'gemini-2.5-flash-lite', 'VERTEX_LOCATION': 'us-central1'}, clear=True), patch.object(vertex.google.auth, 'default', return_value=(object(), None)), patch.object(vertex, 'AuthorizedSession', return_value=session):
+            vertex.generate_text('synthetic', 'synthetic', 15)
+            call = session.__enter__.return_value.post.call_args
+            self.assertIn('https://us-central1-aiplatform.googleapis.com/', call.args[0])
+            self.assertIn('/locations/us-central1/', call.args[0])
+            self.assertEqual(call.kwargs['json']['generationConfig']['thinkingConfig'], {'thinkingBudget': 0})
+
+    def test_global_is_never_selected_implicitly(self):
+        with patch.dict(os.environ, ENV, clear=True), patch.object(vertex.google.auth, 'default') as auth:
+            for location in [None, 'us-central1', 'us', 'eu', 'global.evil.invalid']:
+                if location is None:
+                    os.environ.pop('VERTEX_LOCATION', None)
+                else:
+                    os.environ['VERTEX_LOCATION'] = location
+                with self.assertRaises(ValueError):
+                    vertex.generate_text('synthetic', 'synthetic', 15)
+            self.reserve.assert_not_called()
+            auth.assert_not_called()
+
+    def test_provider_error_codes_do_not_expose_response_messages(self):
+        session = MagicMock()
+        response = session.__enter__.return_value.post.return_value
+        response.status_code = 404
+        response.json.return_value = {'error': {'status': 'NOT_FOUND', 'message': 'PRIVATE_SYNTHETIC_PROMPT'}}
+        with patch.dict(os.environ, ENV, clear=True), patch.object(vertex.google.auth, 'default', return_value=(object(), None)), patch.object(vertex, 'AuthorizedSession', return_value=session):
+            with self.assertRaises(RuntimeError) as error:
+                vertex.generate_text('synthetic', 'synthetic', 15)
+            self.assertIn('HTTP 404, NOT_FOUND', str(error.exception))
+            self.assertNotIn('PRIVATE_SYNTHETIC_PROMPT', str(error.exception))
+            response.json.return_value = {'error': {'status': 'PRIVATE_SYNTHETIC_TEXT'}}
+            with self.assertRaisesRegex(RuntimeError, 'HTTP 404, UNKNOWN'):
+                vertex.generate_text('synthetic', 'synthetic', 15)
 
     def test_bad_config_rejected_before_credentials(self):
         for setting, value in [('VERTEX_PROJECT_ID', '../private'), ('VERTEX_LOCATION', 'evil.example'), ('VERTEX_MODEL', '../model')]:

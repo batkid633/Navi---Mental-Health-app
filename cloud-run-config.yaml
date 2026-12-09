@@ -39,8 +39,18 @@ spec:
           value: "true"
         - name: SECRET_MANAGER_PROJECT_ID
           value: "project-bc878e6c-6f53-4f24-88a"
-        - name: OPENAI_API_KEY_SECRET
-          value: "openai-api-key"
+        - name: LLM_PROVIDER
+          value: "vertex"
+        - name: VERTEX_PROJECT_ID
+          value: "project-bc878e6c-6f53-4f24-88a"
+        - name: VERTEX_LOCATION
+          value: "us-central1"
+        - name: VERTEX_MODEL
+          value: "gemini-2.5-flash-lite"
+        - name: LLM_MONTHLY_CALL_LIMIT
+          value: "200"
+        - name: LLM_DAILY_CALL_LIMIT
+          value: "20"
         - name: WHOOP_CLIENT_ID_SECRET
           value: "whoop-client-id"
         - name: WHOOP_CLIENT_SECRET_SECRET
@@ -166,8 +176,18 @@ spec:
           value: "true"
         - name: SECRET_MANAGER_PROJECT_ID
           value: "project-bc878e6c-6f53-4f24-88a"
-        - name: OPENAI_API_KEY_SECRET
-          value: "openai-api-key"
+        - name: LLM_PROVIDER
+          value: "vertex"
+        - name: VERTEX_PROJECT_ID
+          value: "project-bc878e6c-6f53-4f24-88a"
+        - name: VERTEX_LOCATION
+          value: "us-central1"
+        - name: VERTEX_MODEL
+          value: "gemini-2.5-flash-lite"
+        - name: LLM_MONTHLY_CALL_LIMIT
+          value: "200"
+        - name: LLM_DAILY_CALL_LIMIT
+          value: "20"
         - name: WHOOP_CLIENT_ID_SECRET
           value: "whoop-client-id"
         - name: WHOOP_CLIENT_SECRET_SECRET

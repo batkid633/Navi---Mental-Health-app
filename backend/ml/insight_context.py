@@ -1,5 +1,6 @@
 """Strict numeric/enum boundary for LLM input; never admit journal prose."""
 import math
+import os
 import hashlib
 import json
 from numbers import Real
@@ -31,5 +32,9 @@ def safe_insight_context(context):
 
 def insight_cache_key(context):
     payload = {'metrics': safe_insight_context(context), 'model_version': context.get('model_version'),
-               'prompt_contract': 'numeric_only_1'}
+               'prompt_contract': 'numeric_only_vertex_2',
+               'provider': os.getenv('LLM_PROVIDER', 'local').strip().lower(),
+               'vertex_model': os.getenv('VERTEX_MODEL', ''),
+               'vertex_location': os.getenv('VERTEX_LOCATION', 'us-central1'),
+               'vertex_project': os.getenv('VERTEX_PROJECT_ID', '')}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()

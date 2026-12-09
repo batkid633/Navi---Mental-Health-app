@@ -24,7 +24,10 @@ Production should run with:
 ENVIRONMENT=production
 AUTH_REQUIRED=true
 SECRET_MANAGER_PROJECT_ID=<gcp-project-id>
-OPENAI_API_KEY_SECRET=<secret-name>
+LLM_PROVIDER=vertex
+VERTEX_PROJECT_ID=<gcp-project-id>
+VERTEX_LOCATION=us-central1
+VERTEX_MODEL=gemini-2.5-flash-lite
 WHOOP_CLIENT_ID_SECRET=<secret-name>
 WHOOP_CLIENT_SECRET_SECRET=<secret-name>
 WHOOP_TOKENS_SECRET=<secret-name>
@@ -108,7 +111,7 @@ Runtime user data is ignored by git.
 
 - Next-day prediction uses the active model listed in `backend/ml/models/metadata.json`.
 - Per-user calibration is used when enough user feature rows are available.
-- LLM insights use OpenAI when configured and fall back to local supportive text otherwise.
+- LLM insights use Vertex AI Gemini when explicitly configured and fall back to local supportive text otherwise. No OpenAI account/key is used. See `../docs/VERTEX_AI_MIGRATION.md` for rollout and scaling prerequisites.
 - Audio analysis extracts acoustic/MFCC features and uses a trained model when available.
 - If no audio model is available, Navi returns a transparent heuristic fallback.
 

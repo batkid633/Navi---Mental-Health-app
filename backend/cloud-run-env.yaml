@@ -2,7 +2,12 @@ ENVIRONMENT: production
 AUTH_REQUIRED: "true"
 ALLOW_CORS_FROM: "http://localhost:5000,http://127.0.0.1:5000,https://project-bc878e6c-6f53-4f24-88a.web.app,https://project-bc878e6c-6f53-4f24-88a.firebaseapp.com,https://app.navi-mentalhealth.com"
 SECRET_MANAGER_PROJECT_ID: project-bc878e6c-6f53-4f24-88a
-OPENAI_API_KEY_SECRET: openai-api-key
+LLM_PROVIDER: vertex
+VERTEX_PROJECT_ID: project-bc878e6c-6f53-4f24-88a
+VERTEX_LOCATION: us-central1
+VERTEX_MODEL: gemini-2.5-flash-lite
+LLM_MONTHLY_CALL_LIMIT: "200"
+LLM_DAILY_CALL_LIMIT: "20"
 WHOOP_CLIENT_ID_SECRET: whoop-client-id
 WHOOP_CLIENT_SECRET_SECRET: whoop-client-secret
 WHOOP_TOKENS_SECRET: whoop-tokens

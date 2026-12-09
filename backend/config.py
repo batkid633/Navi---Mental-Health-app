@@ -219,7 +219,6 @@ def secret_json(setting_env: str) -> dict[str, Any] | None:
 
 def config_check() -> dict[str, Any]:
     secret_bindings = {
-        "OPENAI_API_KEY": "OPENAI_API_KEY_SECRET",
         "WHOOP_CLIENT_ID": "WHOOP_CLIENT_ID_SECRET",
         "WHOOP_CLIENT_SECRET": "WHOOP_CLIENT_SECRET_SECRET",
         "FITBIT_CLIENT_ID": "FITBIT_CLIENT_ID_SECRET",
@@ -283,7 +282,6 @@ def config_check() -> dict[str, Any]:
 
     if SETTINGS.environment == "production":
         required_secret_labels = {
-            "OPENAI_API_KEY",
             "WHOOP_CLIENT_ID",
             "WHOOP_CLIENT_SECRET",
         }

@@ -64,3 +64,33 @@ class ServerStoreEmulatorTest(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=4) as executor:
             results = list(executor.map(consume, range(4)))
         self.assertEqual(results.count(True), 1)
+
+    def test_llm_allowance_is_shared_and_cannot_overspend_concurrently(self):
+        from backend.ml import llm_budget
+        from datetime import datetime, timezone
+        ref = self.client.collection('_navi_llm_budget').document(datetime.now(timezone.utc).strftime('%Y-%m'))
+        ref.delete()
+        # Borrow the open emulator client without closing it per reservation.
+        from contextlib import nullcontext
+        try:
+            with patch.object(llm_budget.firestore, 'Client', return_value=self.client), patch.object(llm_budget, 'closing', side_effect=nullcontext), patch.dict(os.environ, {
+                'VERTEX_PROJECT_ID': 'demo-navi-security', 'LLM_MONTHLY_CALL_LIMIT': '5', 'LLM_DAILY_CALL_LIMIT': '5'
+            }):
+                def attempt(_):
+                    from google.api_core.exceptions import Aborted
+                    try:
+                        return llm_budget.reserve_generation()
+                    except (Aborted, ValueError):
+                        return False  # The caller also falls back on transaction failure.
+                with ThreadPoolExecutor(max_workers=4) as executor:
+                    results = list(executor.map(attempt, range(12)))
+                used = ref.get().to_dict()['calls']
+                self.assertEqual(used, sum(results))
+                self.assertGreater(used, 0)
+                self.assertLessEqual(used, 5)
+                while used < 5:
+                    self.assertTrue(llm_budget.reserve_generation())
+                    used += 1
+                self.assertFalse(llm_budget.reserve_generation())
+        finally:
+            ref.delete()

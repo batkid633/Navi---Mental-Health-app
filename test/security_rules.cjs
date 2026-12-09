@@ -36,6 +36,12 @@ const { ref, uploadBytes, getBytes, deleteObject } = localRequire('firebase/stor
     await assertFails(getDoc(doc(a.firestore(), tokens)));
     await assertFails(setDoc(doc(a.firestore(), tokens), {tokens: {}}));
 
+    const allowance = '_navi_llm_budget/2026-01';
+    for (const context of [a, b, anonymous]) {
+      await assertFails(getDoc(doc(context.firestore(), allowance)));
+      await assertFails(setDoc(doc(context.firestore(), allowance), {calls: 0}));
+    }
+
     const path = 'users/synthetic-a/audio/synthetic/blob.enc';
     const metadata = {contentType: 'application/octet-stream', customMetadata: {encryption: 'aes-256-gcm', schemaVersion: '1'}};
     const bytes = new Uint8Array([1, 2, 3, 4]);
@@ -46,6 +52,6 @@ const { ref, uploadBytes, getBytes, deleteObject } = localRequire('firebase/stor
     await assertFails(uploadBytes(ref(b.storage(), path), bytes, metadata));
     await assertFails(uploadBytes(ref(a.storage(), path), bytes, {contentType: 'application/octet-stream'}));
     await assertSucceeds(deleteObject(ref(a.storage(), path)));
-    console.log('14 synthetic Firestore/Storage security assertions passed.');
+    console.log('20 synthetic Firestore/Storage security assertions passed.');
   } finally { await env.cleanup(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

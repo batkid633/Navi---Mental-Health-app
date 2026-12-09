@@ -1,5 +1,5 @@
 from .insight_context import safe_insight_context, insight_cache_key
-from openai import OpenAI
+from .vertex_insights import generate_text
 import os
 from dotenv import load_dotenv
 import json
@@ -7,10 +7,10 @@ from datetime import datetime
 from pathlib import Path
 try:
     from user_data import user_logs_dir
-    from config import SETTINGS, secret_value
+    from config import SETTINGS
 except ModuleNotFoundError:
     from ..user_data import user_logs_dir
-    from ..config import SETTINGS, secret_value
+    from ..config import SETTINGS
 
 load_dotenv()
 
@@ -21,12 +21,6 @@ def _insights_path(user_id: str | None = None) -> Path:
     if user_id:
         return user_logs_dir(user_id) / "llm_insights.jsonl"
     return INSIGHTS_PATH
-
-def get_openai_client() -> OpenAI:
-    key = secret_value("OPENAI_API_KEY_SECRET", ["OPENAI_API_KEY"])
-    if not key:
-        raise RuntimeError("OPENAI_API_KEY is not configured")
-    return OpenAI(api_key=key, timeout=SETTINGS.outbound_timeout_seconds)
 
 def load_cached_insight(entry_date, user_id: str | None = None, context: dict | None = None):
     # Normalize date → YYYY-MM-DD
@@ -143,29 +137,16 @@ Explain the short-term trajectory, avoid certainty, and suggest one gentle refle
 """
 
     try:
-        response = get_openai_client().chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt}
-            ],
-            temperature=0.4,
-            max_tokens=180
-        )
+        provider = os.getenv("LLM_PROVIDER", "local").strip().lower()
+        if provider != "vertex":
+            return fallback_insight(context)
+        content = generate_text(SYSTEM_PROMPT, user_prompt, SETTINGS.outbound_timeout_seconds)
     except Exception:
+        # No sensitive prompt, model response or credentials in error logs.
         return fallback_insight(context)
 
-    # Safely extract assistant content; default to empty string if any attribute is missing or None
-    content = ""
-    try:
-        choice = response.choices[0]
-        message = getattr(choice, "message", None)
-        content = getattr(message, "content", "") or ""
-    except Exception:
-        content = ""
-
     content = content.strip()
-    if _violates_bucket(content, bucket):
+    if not content.strip() or _violates_bucket(content, bucket):
         return fallback_insight(context)
     return content
 

@@ -18,7 +18,7 @@ SOURCE_SCHEMAS = {
 
 def clean_environment():
     env = os.environ.copy()
-    prefixes = ('OPENAI_', 'WHOOP_', 'FITBIT_', 'GOOGLE_HEALTH_', 'SECRET_MANAGER_',
+    prefixes = ('LLM_', 'VERTEX_', 'OPENAI_', 'WHOOP_', 'FITBIT_', 'GOOGLE_HEALTH_', 'SECRET_MANAGER_',
                 'GOOGLE_APPLICATION_', 'FIREBASE_', 'ANALYTICS_', 'RESEARCH_')
     for name in list(env):
         if name.startswith(prefixes):

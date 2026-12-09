@@ -7,7 +7,7 @@ scipy
 scikit-learn==1.7.2
 pandas
 joblib
-openai
+google-auth[requests]>=2.29,<3
 python-dotenv
 nltk
 firebase-admin

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import '../models/journal_entry.dart';
+import '../models/sync_status.dart';
 import '../services/data_service.dart';
 import '../services/keyboard_tracking_service.dart';
 import '../widgets/evaluation_feedback_card.dart';
@@ -49,7 +50,92 @@ class _JournalDetailPageState extends State<JournalDetailPage> {
     await entry.save();
     await widget.dataService.syncJournalEntryToCloud(entry);
     if (!mounted) return;
+    if (entry.syncStatus == SyncStatus.conflict) {
+      await _reviewConflict();
+      return;
+    }
     Navigator.pop(context);
+  }
+
+  Future<void> _reviewConflict() async {
+    try {
+      final remote = await widget.dataService.journalConflictCloudCopy(
+        entry.id,
+      );
+      if (!mounted) return;
+      final keepLocal = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Review sync conflict'),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Your local edit is saved on this device.'),
+                const SizedBox(height: 12),
+                Text(entry.text),
+                const Divider(),
+                Text(
+                  remote == null
+                      ? 'This entry was deleted in the cloud.'
+                      : 'Cloud version:',
+                ),
+                if (remote != null) Text(remote.text),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Decide later'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(
+                remote == null ? 'Respect deletion' : 'Use cloud version',
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(
+                remote == null ? 'Restore as new entry' : 'Keep my edit',
+              ),
+            ),
+          ],
+        ),
+      );
+      if (keepLocal == null) return;
+      final result = await widget.dataService.resolveJournalConflict(
+        entry,
+        remote,
+        keepLocal: keepLocal,
+      );
+      if (!mounted) return;
+      if (result?.syncStatus == SyncStatus.conflict) {
+        setState(() {
+          entry = result!;
+          controller.text = entry.text;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'The cloud changed again. Both versions remain saved; review again.',
+            ),
+          ),
+        );
+      } else {
+        Navigator.pop(context);
+      }
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Conflict review is unavailable. Your local edit is still saved.',
+            ),
+          ),
+        );
+    }
   }
 
   @override
@@ -90,6 +176,15 @@ class _JournalDetailPageState extends State<JournalDetailPage> {
         padding: const EdgeInsets.all(16.0),
         child: Column(
           children: [
+            if (entry.syncStatus == SyncStatus.conflict)
+              ListTile(
+                title: const Text('This entry needs sync review'),
+                subtitle: const Text('Your local edit has been preserved.'),
+                trailing: TextButton(
+                  onPressed: _reviewConflict,
+                  child: const Text('Review'),
+                ),
+              ),
             Expanded(
               child: TextField(
                 controller: controller,

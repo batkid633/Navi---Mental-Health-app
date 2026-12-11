@@ -23,7 +23,8 @@ spec:
         run.googleapis.com/memory: "1Gi"
         run.googleapis.com/cpu: "1"
     spec:
-      serviceAccountName: navi-cloud-run
+      serviceAccountName: navi-cloud-run@project-bc878e6c-6f53-4f24-88a.iam.gserviceaccount.com
+      containerConcurrency: 8
       containers:
       - image: us-central1-docker.pkg.dev/project-bc878e6c-6f53-4f24-88a/navi-backend/navi-backend:latest
         ports:
@@ -69,6 +70,8 @@ spec:
           value: "15"
         - name: RATE_LIMIT_PER_MINUTE
           value: "120"
+        - name: FIREBASE_STORAGE_BUCKET
+          value: "project-bc878e6c-6f53-4f24-88a.firebasestorage.app"
         - name: MAX_AUDIO_UPLOAD_BYTES
           value: "26214400"
         - name: ADMIN_ACCESS_UIDS
@@ -87,11 +90,6 @@ spec:
           value: "analytics-uid-hash-salt"
         - name: ALLOW_CORS_FROM
           value: "https://project-bc878e6c-6f53-4f24-88a.web.app,https://project-bc878e6c-6f53-4f24-88a.firebaseapp.com,https://app.navi-mentalhealth.com"
-        - name: FIREBASE_ADMIN_SDK_KEY
-          valueFrom:
-            secretKeyRef:
-              name: firebase-admin-key
-              key: latest
         resources:
           limits:
             memory: "1Gi"
@@ -157,7 +155,7 @@ spec:
     spec:
       serviceAccountRef:
         name: navi-cloud-run
-      containerConcurrency: 100
+      containerConcurrency: 8
       timeoutSeconds: 3600
       maxInstances: 3
       minInstances: 0
@@ -206,6 +204,8 @@ spec:
           value: "15"
         - name: RATE_LIMIT_PER_MINUTE
           value: "120"
+        - name: FIREBASE_STORAGE_BUCKET
+          value: "project-bc878e6c-6f53-4f24-88a.firebasestorage.app"
         - name: MAX_AUDIO_UPLOAD_BYTES
           value: "26214400"
         - name: ADMIN_ACCESS_UIDS

@@ -5,7 +5,9 @@ import 'package:http/testing.dart';
 import 'package:navi_personal/services/audio_analysis_service.dart';
 
 void main() {
-  final endpoint = Uri.parse('https://example.invalid/audio/analyze');
+  final endpoint = Uri.parse(
+    'https://navi-backend-zcp5ib6peq-uc.a.run.app/audio/analyze',
+  );
   Future<Map<String, String>> auth() async => {
     'Authorization': 'Bearer fixture',
     'Content-Type': 'application/json',

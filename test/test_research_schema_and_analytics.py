@@ -1,6 +1,8 @@
 import csv
 import shutil
 import unittest
+from unittest.mock import patch
+from test.support.durable_backend import SyntheticFeatures
 
 from fastapi.testclient import TestClient
 
@@ -41,10 +43,18 @@ class ResearchSchemaAndAnalyticsTest(unittest.TestCase):
         self.original_upload_packet_to_gcs = app_module.upload_packet_to_gcs
         self.fake_sink = _FakeAnalyticsSink()
         app_module.analytics_sink = self.fake_sink
-        app_module.persist_user_feature_records = lambda _uid, _records: 0
-        self.client = TestClient(app_module.app)
+        self.features = SyntheticFeatures()
+        app_module.persist_user_feature_records = self.features.save
+        self.original_frame = app_module.load_dataset_frame
+        app_module.load_dataset_frame = self.features.frame
+        for name in ['user_data', 'backend.user_data']:
+            item = patch(name + '.load_user_feature_records', self.features.records)
+            item.start()
+            self.addCleanup(item.stop)
+        self.client = TestClient(app_module.app, headers={'X-Navi-Analytics-Consent': 'analytics-v1'})
 
     def tearDown(self):
+        app_module.load_dataset_frame = self.original_frame
         app_module.analytics_sink = self.original_sink
         app_module.persist_user_feature_records = (
             self.original_persist_user_feature_records
@@ -101,14 +111,13 @@ class ResearchSchemaAndAnalyticsTest(unittest.TestCase):
         self.assertEqual(body["model_columns"], MODEL_DATASET_COLUMNS)
 
         dataset_path = user_dataset_path(self.user.uid)
-        self.assertTrue(dataset_path.exists())
-        with dataset_path.open(newline="", encoding="utf-8") as handle:
-            rows = list(csv.DictReader(handle))
+        self.assertFalse(dataset_path.exists())
+        rows = self.features.records(self.user.uid)
         self.assertEqual(list(rows[0].keys()), MODEL_DATASET_COLUMNS)
         self.assertNotIn("schema_version", rows[0])
         self.assertIn("audio_session_count", rows[0])
-        self.assertEqual(rows[0]["sentiment_today"], "0.25")
-        self.assertEqual(rows[0]["audio_session_count"], "1.0")
+        self.assertEqual(rows[0]["sentiment_today"], 0.25)
+        self.assertEqual(rows[0]["audio_session_count"], 1.0)
 
     def test_analytics_events_include_schema_governance_fields_for_bigquery(self):
         response = self.client.post(
@@ -241,12 +250,11 @@ class ResearchSchemaAndAnalyticsTest(unittest.TestCase):
         self.assertEqual(body["saved"], 1)
 
         dataset_path = user_dataset_path(self.user.uid)
-        with dataset_path.open(newline="", encoding="utf-8") as handle:
-            rows = list(csv.DictReader(handle))
-        self.assertEqual(rows[0]["sleep_hours"], "7.25")
-        self.assertEqual(rows[0]["resting_hr"], "58.0")
-        self.assertEqual(rows[0]["hrv_sdnn"], "72.0")
-        self.assertEqual(rows[0]["hrv_rmssd"], "")
+        rows = self.features.records(self.user.uid)
+        self.assertEqual(rows[0]["sleep_hours"], 7.25)
+        self.assertEqual(rows[0]["resting_hr"], 58.0)
+        self.assertEqual(rows[0]["hrv_sdnn"], 72.0)
+        self.assertIsNone(rows[0]["hrv_rmssd"])
 
     def _seed_daily_features_for_user(self, uid, sentiment):
         original_user = self.user

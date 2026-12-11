@@ -14,14 +14,14 @@ def main():
     if (os.environ.get('FIRESTORE_EMULATOR_HOST') != '127.0.0.1:8086'
             or os.environ.get('FIREBASE_STORAGE_EMULATOR_HOST') != '127.0.0.1:9199'):
         raise RuntimeError('Both isolated loopback emulators are required')
-    for script in ['test/security_rules.cjs', 'test/beta_feedback_rules.cjs']:
+    for script in ['test/security_rules.cjs', 'test/beta_feedback_rules.cjs', 'test/sync_rules.cjs']:
         subprocess.run(['node', script], check=True)
     result = subprocess.run([sys.executable, '-m', 'pytest', '-q', 'test/security_emulator_test.py',
                              '--junitxml=' + str(args.junit)])
     if result.returncode:
         return result.returncode
     cases = ET.parse(args.junit).findall('.//testcase')
-    if len(cases) < 3 or any(case.find('skipped') is not None for case in cases):
+    if len(cases) < 8 or any(case.find('skipped') is not None for case in cases):
         raise RuntimeError('Required server emulator tests did not execute')
     return 0
 

@@ -42,6 +42,8 @@ class _SettingsPageState extends State<SettingsPage> {
   LocalResearchRepository? _localResearch;
   bool _localResearchBusy = false;
   String? _localResearchError;
+  bool _diagnosticsEnabled = false;
+  bool _globalInferenceEnabled = false;
   bool _cloudSyncEnabled = true;
   bool _personalizedInsightsEnabled = true;
   bool _keyboardTrackingEnabled = false;
@@ -192,6 +194,8 @@ class _SettingsPageState extends State<SettingsPage> {
     setState(() {
       _researchDataSharingEnabled = SettingsService.researchDataSharingEnabled;
       _cloudSyncEnabled = SettingsService.cloudSyncEnabled;
+      _diagnosticsEnabled = SettingsService.diagnosticsEnabled;
+      _globalInferenceEnabled = SettingsService.globalInferenceEnabled;
       _personalizedInsightsEnabled =
           SettingsService.personalizedInsightsEnabled;
       _keyboardTrackingEnabled = SettingsService.keyboardTrackingEnabled;
@@ -1068,6 +1072,9 @@ class _SettingsPageState extends State<SettingsPage> {
     CloudJournalInventory? beforeInventory,
     CloudJournalInventory? afterInventory,
   ) {
+    if (loadResult.issue != null) {
+      return 'Recovery kit imported, but cloud loading needs attention. ${loadResult.issue} Local entries are preserved.';
+    }
     final beforeLocked = beforeInventory?.lockedCount;
     final afterLocked = afterInventory?.lockedCount;
     final afterDecryptable = afterInventory?.decryptableCount;
@@ -1884,6 +1891,38 @@ class _SettingsPageState extends State<SettingsPage> {
                   subtitle: const Text(
                     'When off, new local journal/audio data will not sync to Firestore or Storage from this device.',
                   ),
+                ),
+                SwitchListTile(
+                  value: _globalInferenceEnabled,
+                  title: const Text('Cloud AI reflections'),
+                  subtitle: const Text(
+                    'Optional. Send numeric health summaries to Google’s global AI service. Processing is not restricted to the US.',
+                  ),
+                  onChanged: (value) async {
+                    await SettingsService.saveGlobalInferenceEnabled(value);
+                    if (mounted)
+                      setState(
+                        () => _globalInferenceEnabled =
+                            SettingsService.globalInferenceEnabled,
+                      );
+                    await widget.dataService?.syncPrivacyConsentToCloud();
+                  },
+                ),
+                SwitchListTile(
+                  value: _diagnosticsEnabled,
+                  title: const Text('Share crash diagnostics'),
+                  subtitle: const Text(
+                    'Optional. Share error categories and technical device information with Google. Journal and recording content is excluded from app error reports.',
+                  ),
+                  onChanged: (value) async {
+                    await SettingsService.saveDiagnosticsEnabled(value);
+                    if (mounted)
+                      setState(
+                        () => _diagnosticsEnabled =
+                            SettingsService.diagnosticsEnabled,
+                      );
+                    await widget.dataService?.syncPrivacyConsentToCloud();
+                  },
                 ),
                 SwitchListTile(
                   value: _personalizedInsightsEnabled,

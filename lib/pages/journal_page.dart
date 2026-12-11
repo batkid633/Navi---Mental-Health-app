@@ -548,6 +548,21 @@ class _JournalPageState extends State<JournalPage> {
       ),
       body: Column(
         children: [
+          ValueListenableBuilder<String?>(
+            valueListenable: widget.dataService.cloudSyncIssue,
+            builder: (context, issue, child) => issue == null
+                ? const SizedBox.shrink()
+                : MaterialBanner(
+                    content: Text(issue),
+                    actions: [
+                      TextButton(
+                        onPressed: () =>
+                            widget.dataService.cloudSyncIssue.value = null,
+                        child: const Text('Dismiss'),
+                      ),
+                    ],
+                  ),
+          ),
           Padding(
             padding: const EdgeInsets.all(12.0),
             child: TextField(

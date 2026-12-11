@@ -167,11 +167,11 @@ def _research_hash_salt() -> str:
             return get_secret(secret_name)
         except Exception:
             pass
-    return (
-        normalize_env(os.getenv("RESEARCH_UID_HASH_SALT"))
-        or normalize_env(os.getenv("ANALYTICS_UID_HASH_SALT"))
-        or SETTINGS.service_name
-    )
+    if SETTINGS.environment != 'production':
+        value = normalize_env(os.getenv('RESEARCH_UID_HASH_SALT'))
+        if value:
+            return value
+    raise RuntimeError('A private research pseudonymization salt is required')
 
 
 def _normalize_key(key: Any) -> str:

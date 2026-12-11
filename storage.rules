@@ -9,15 +9,26 @@ service firebase.storage {
     function ownsUserPath(userId) {
       return signedIn() && request.auth.uid == userId;
     }
+    function accountState(userId) {
+      return /databases/(default)/documents/_backend_account_state/$(userId);
+    }
+    function activeAccount(userId) {
+      return !firestore.exists(accountState(userId)) ||
+        firestore.get(accountState(userId)).data.status == 'active';
+    }
+    function readableAccount(userId) {
+      return !firestore.exists(accountState(userId)) ||
+        firestore.get(accountState(userId)).data.status != 'deleted';
+    }
 
-    match /users/{userId}/audio/{allPaths=**} {
-      allow read, delete: if ownsUserPath(userId);
-      allow write: if ownsUserPath(userId)
+    match /users/{userId}/audio/{entryId}/{allPaths=**} {
+      allow read, delete: if ownsUserPath(userId) && readableAccount(userId);
+      allow write: if ownsUserPath(userId) && activeAccount(userId)
+        && !firestore.exists(/databases/(default)/documents/users/$(userId)/sync_tombstones/$("audio_entries__" + entryId))
         && request.resource.size < 25 * 1024 * 1024
-        && (request.resource.contentType.matches('audio/.*')
-          || (request.resource.contentType == 'application/octet-stream'
+        && (request.resource.contentType == 'application/octet-stream'
             && request.resource.metadata.encryption == 'aes-256-gcm'
-            && request.resource.metadata.schemaVersion == '1'));
+            && request.resource.metadata.schemaVersion == '1');
     }
   }
 }

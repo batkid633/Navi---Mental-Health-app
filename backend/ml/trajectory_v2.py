@@ -12,9 +12,9 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 from .temporal_training import fit_temporal_model
 
 try:
-    from user_data import active_dataset_path
+    from user_data import load_dataset_frame
 except ModuleNotFoundError:
-    from ..user_data import active_dataset_path
+    from ..user_data import load_dataset_frame
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -102,10 +102,9 @@ def _model_feature_names(groups: list[str]) -> list[str]:
 
 
 def _load_dataset(user_id: str | None = None) -> pd.DataFrame:
-    path = active_dataset_path(user_id)
-    if not path.exists():
+    df = load_dataset_frame(user_id)
+    if df.empty:
         return pd.DataFrame()
-    df = pd.read_csv(path)
     if "date" not in df.columns or TARGET_BASE not in df.columns:
         return pd.DataFrame()
     df["date"] = pd.to_datetime(df["date"], errors="coerce")

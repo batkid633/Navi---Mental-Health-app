@@ -14,6 +14,11 @@ class BackendConfig {
   static Future<Map<String, String>> getAuthHeaders({
     String? expectedUserId,
   }) async {
+    if (!SettingsService.isTrustedBackend(Uri.parse(baseUrl))) {
+      throw StateError(
+        'Authentication is restricted to the approved Navi backend.',
+      );
+    }
     final user = FirebaseAuth.instance.currentUser;
     if (expectedUserId != null && user?.uid != expectedUserId) {
       throw StateError('Account changed before authenticating the request');
@@ -27,6 +32,11 @@ class BackendConfig {
     }
     return {
       'Content-Type': 'application/json',
+      if (SettingsService.globalInferenceEnabled)
+        'X-Navi-Inference-Consent': 'global-v2',
+      if (SettingsService.hasCurrentConsent &&
+          SettingsService.researchDataSharingEnabled)
+        'X-Navi-Analytics-Consent': 'analytics-v1',
       if (token != null) 'Authorization': 'Bearer $token',
     };
   }

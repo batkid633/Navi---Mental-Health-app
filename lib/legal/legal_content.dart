@@ -1,9 +1,12 @@
 class LegalContent {
-  static const String effectiveDate = '2026-05-31';
-  static const String privacyPolicyVersion = 'privacy-2026-05-31';
-  static const String termsVersion = 'terms-2026-05-31';
-  static const String consentVersion = 'consent-2026-05-31';
+  static const String effectiveDate = '2026-12-09';
+  static const String privacyPolicyVersion = 'privacy-global-v2';
+  static const String termsVersion = 'terms-global-v2';
+  static const String consentVersion = 'consent-global-v2';
 
+  static const String privacyContact = String.fromEnvironment(
+    'PRIVACY_CONTACT',
+  );
   static const String privacyPolicyTitle = 'Privacy Policy';
   static const String termsTitle = 'Terms of Use';
 
@@ -29,6 +32,21 @@ class LegalContent {
           'Research/data-sharing is optional and is separate from app use. When enabled, Navi may send de-identified or coded feature records for model improvement and possible academic research. Optional typing rhythm tracking stores aggregate cadence, pause, correction, and platform features only, not typed content or individual keys. Do not treat this as IRB-approved research consent until an IRB or qualified ethics reviewer has approved the protocol, consent language, data plan, and withdrawal process.',
     ),
     LegalSection(
+      title: 'Optional global AI processing',
+      body:
+          'Cloud AI reflections are off until you enable them in Settings. When enabled, numeric mood, sleep and other selected health summaries are sent through the Google-hosted Navi backend to Google Vertex AI. This uses a global endpoint and does not guarantee US-only processing. Journal prose and recording bytes are excluded from these AI prompts. Local insights remain available when cloud AI is off or unavailable.',
+    ),
+    LegalSection(
+      title: 'Encryption and recovery',
+      body:
+          'New synced journals and recordings are encrypted on your device. Keep a private recovery kit and passphrase before changing devices or clearing app storage; the operator cannot recover encrypted content without a working key. Encryption of stored entries does not cover every processing step: sentiment analysis sends journal text over HTTPS to the Navi backend, and consented recording analysis sends decrypted audio. Derived backend features and operational histories are processed in Google services.',
+    ),
+    LegalSection(
+      title: 'Optional diagnostics and analytics',
+      body:
+          'Crash diagnostics are off until enabled in Settings and contain error categories plus technical device information rather than raw app exception messages or journal content. Product analytics are sent only with the current consent and optional research/data-sharing enabled. Google logging, backups, research and aggregate outputs have separate operator-managed retention; deleting app records is not a promise that every historical backup or lawfully retained aggregate is instantly erased.',
+    ),
+    LegalSection(
       title: 'Your controls',
       body:
           'You can change cloud sync, personalized insights, in-app typing rhythm tracking, and research/data-sharing settings. You can export or delete your data from the app. Deletion removes local app data and requests deletion from connected cloud/backend stores, although backups, audit logs, legal holds, and already de-identified aggregate datasets may have separate retention rules.',
@@ -45,8 +63,9 @@ class LegalContent {
     ),
     LegalSection(
       title: 'Contact',
-      body:
-          'Before production launch, replace this placeholder with the legal entity name, mailing address, privacy contact email, security contact email, and complaint instructions.',
+      body: privacyContact == ''
+          ? 'Privacy contact is not configured for this build. Obtain privacy and operator contact details from your app distributor before sharing sensitive records.'
+          : 'For privacy, deletion, security or complaint requests, contact the app operator at $privacyContact. Do not send health records or recovery secrets in an initial message.',
     ),
   ];
 

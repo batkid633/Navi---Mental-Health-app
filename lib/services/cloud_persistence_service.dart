@@ -1,4 +1,5 @@
 import 'export_sections.dart';
+import 'package:uuid/uuid.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
@@ -10,6 +11,7 @@ import '../models/keyboard_session_entry.dart';
 import '../models/sync_status.dart';
 import 'encryption_service.dart';
 import 'cloud_key_manifest.dart';
+import 'cloud_sync_policy.dart';
 import '../utils/local_audio.dart';
 import '../utils/audio_bytes.dart';
 
@@ -95,6 +97,77 @@ class CloudPersistenceService {
         .doc(uid)
         .collection('profile')
         .doc('notification_preferences');
+  }
+
+  DocumentReference<Map<String, dynamic>> _tombstone(
+    String uid,
+    String kind,
+    String id,
+  ) => _firestore
+      .collection('users')
+      .doc(uid)
+      .collection('sync_tombstones')
+      .doc('${kind}__$id');
+
+  Future<Set<String>> loadDeletedEntryIds(String uid, String kind) async {
+    final snapshot = await _firestore
+        .collection('users')
+        .doc(uid)
+        .collection('sync_tombstones')
+        .where('kind', isEqualTo: kind)
+        .get();
+    return snapshot.docs
+        .map((doc) => doc.data()['entryId'])
+        .whereType<String>()
+        .toSet();
+  }
+
+  Future<DateTime> _writeVersioned(
+    String uid,
+    String kind,
+    String id,
+    DateTime? baseline,
+    Map<String, dynamic> payload,
+  ) {
+    final record = _firestore
+        .collection('users')
+        .doc(uid)
+        .collection(kind)
+        .doc(id);
+    return _firestore.runTransaction((transaction) async {
+      final tombstone = await transaction.get(_tombstone(uid, kind, id));
+      final previous = await transaction.get(record);
+      final raw = previous.data()?['updatedAt'];
+      final remote = raw is Timestamp ? raw.toDate() : null;
+      final version = nextCloudVersion(
+        exists: previous.exists,
+        deleted: tombstone.exists,
+        baseline: baseline,
+        remote: remote,
+      );
+      transaction.set(record, {
+        ...payload,
+        'baseUpdatedAt': raw,
+        'updatedAt': Timestamp.fromDate(version),
+      });
+      return version;
+    });
+  }
+
+  Future<void> _deleteVersioned(String uid, String kind, String id) async {
+    await _firestore.runTransaction((transaction) async {
+      final marker = _tombstone(uid, kind, id);
+      final existing = await transaction.get(marker);
+      if (!existing.exists)
+        transaction.set(marker, {
+          'kind': kind,
+          'entryId': id,
+          'deletedAt': FieldValue.serverTimestamp(),
+        });
+      transaction.delete(
+        _firestore.collection('users').doc(uid).collection(kind).doc(id),
+      );
+    });
   }
 
   Future<List<String>> ensureAccountCloudKeyring(
@@ -197,10 +270,7 @@ class CloudPersistenceService {
           }),
         );
       } catch (error) {
-        debugPrint(
-          '[CloudPersistenceService] Skipped cloud journal ${doc.id}: $error',
-        );
-        continue;
+        throw CloudKeyRecoveryRequired();
       }
     }
     return entries;
@@ -248,9 +318,9 @@ class CloudPersistenceService {
   }
 
   Future<String> saveJournalEntry(String uid, JournalEntry entry) async {
-    final canonicalId = entry.id.startsWith('journal_')
-        ? entry.id
-        : 'journal_${DateTime.now().microsecondsSinceEpoch}';
+    final canonicalId = entry.id;
+    if (canonicalId.isEmpty || canonicalId.contains('/'))
+      throw StateError('Invalid entry ID');
     final encrypted = await _encryptionService.encryptJson(uid, {
       'text': entry.text,
       'sentimentLabel': entry.sentimentLabel,
@@ -258,11 +328,13 @@ class CloudPersistenceService {
       'sentimentSource': entry.sentimentSource,
       'sentimentFallbackReason': entry.sentimentFallbackReason,
     });
-    await _journalCollection(uid).doc(canonicalId).set({
-      'date': Timestamp.fromDate(entry.date),
-      ...encrypted,
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
+    entry.lastSyncedAt = await _writeVersioned(
+      uid,
+      'journal_entries',
+      canonicalId,
+      entry.lastSyncedAt,
+      {'date': Timestamp.fromDate(entry.date), ...encrypted},
+    );
     return canonicalId;
   }
 
@@ -308,15 +380,25 @@ class CloudPersistenceService {
   }
 
   Future<String> saveAudioEntry(String uid, AudioEntry entry) async {
-    final canonicalId = entry.id.startsWith('audio_')
-        ? entry.id
-        : 'audio_${DateTime.now().microsecondsSinceEpoch}';
+    final canonicalId = entry.id;
+    if (canonicalId.isEmpty || canonicalId.contains('/'))
+      throw StateError('Invalid entry ID');
+    final previous = await _audioCollection(uid).doc(canonicalId).get();
+    final deleted = await _tombstone(uid, 'audio_entries', canonicalId).get();
+    final raw = previous.data()?['updatedAt'];
+    nextCloudVersion(
+      exists: previous.exists,
+      deleted: deleted.exists,
+      baseline: entry.lastSyncedAt,
+      remote: raw is Timestamp ? raw.toDate() : null,
+    );
     final bytes = await readAudioBytes(
       entry.filePath,
       userId: uid,
       encryptionService: _encryptionService,
     );
-    final storagePath = 'users/$uid/audio/$canonicalId/blob.enc';
+    final storagePath =
+        'users/$uid/audio/$canonicalId/${const Uuid().v4()}.enc';
     final ref = _storage.ref(storagePath);
     await ref.putData(
       Uint8List.fromList(await _encryptionService.encryptBytes(uid, bytes)),
@@ -346,9 +428,24 @@ class CloudPersistenceService {
       'updatedAt': FieldValue.serverTimestamp(),
     };
     data['storagePath'] = storagePath;
-    entry.storagePath = storagePath;
-    entry.downloadUrl = downloadUrl;
-    await _audioCollection(uid).doc(canonicalId).set(data);
+    try {
+      entry.lastSyncedAt = await _writeVersioned(
+        uid,
+        'audio_entries',
+        canonicalId,
+        entry.lastSyncedAt,
+        data,
+      );
+      entry.storagePath = storagePath;
+      entry.downloadUrl = downloadUrl;
+    } catch (_) {
+      // The losing upload must not replace the winning recording. Cleanup is
+      // best effort; recursive account deletion also reconciles orphan versions.
+      try {
+        await ref.delete();
+      } catch (_) {}
+      rethrow;
+    }
     return canonicalId;
   }
 
@@ -464,21 +561,22 @@ class CloudPersistenceService {
   }
 
   Future<void> deleteJournalEntry(String uid, String entryId) {
-    return _journalCollection(uid).doc(entryId).delete();
+    return _deleteVersioned(uid, 'journal_entries', entryId);
   }
 
   Future<void> deleteAudioEntry(String uid, String entryId) async {
-    final doc = await _audioCollection(uid).doc(entryId).get();
-    final storagePath = doc.data()?['storagePath'] as String?;
-    if (storagePath != null && storagePath.isNotEmpty) {
-      try {
-        await _storage.ref(storagePath).delete();
-      } on FirebaseException catch (error) {
-        if (error.code != 'object-not-found') rethrow;
-      }
-    }
-    // Keep metadata (and its storage path) until the blob is confirmed deleted.
-    await _audioCollection(uid).doc(entryId).delete();
+    await _firestore.runTransaction((transaction) async {
+      final marker = _tombstone(uid, 'audio_entries', entryId);
+      final existing = await transaction.get(marker);
+      if (!existing.exists)
+        transaction.set(marker, {
+          'kind': 'audio_entries',
+          'entryId': entryId,
+          'deletedAt': FieldValue.serverTimestamp(),
+        });
+    });
+    await _deleteStoragePrefix('users/$uid/audio/$entryId');
+    await _deleteVersioned(uid, 'audio_entries', entryId);
   }
 
   Future<void> deleteEvaluationFeedback(String uid, String feedbackId) {
@@ -577,6 +675,7 @@ class CloudPersistenceService {
   }
 
   Future<void> deleteUserData(String uid) async {
+    await _deleteStoragePrefix('users/$uid/audio');
     await _deleteCollection(
       _firestore.collection('users').doc(uid).collection('mood_predictions'),
     );
@@ -584,9 +683,6 @@ class CloudPersistenceService {
     await _deleteCollection(_audioCollection(uid));
     await _deleteCollection(_feedbackCollection(uid));
     await _deleteCollection(_keyboardSessionCollection(uid));
-    await _deleteCollection(
-      _firestore.collection('users').doc(uid).collection('profile'),
-    );
     await _deleteCollection(_notificationDevicesCollection(uid));
     await _deleteCollection(_consentRecordsCollection(uid));
     await _deleteCollection(
@@ -598,7 +694,9 @@ class CloudPersistenceService {
     await _deleteCollection(
       _firestore.collection('users').doc(uid).collection('daily_analytics'),
     );
-    await _deleteStoragePrefix('users/$uid/audio');
+    await _deleteCollection(
+      _firestore.collection('users').doc(uid).collection('profile'),
+    );
     await _firestore.collection('users').doc(uid).delete();
   }
 
@@ -626,14 +724,19 @@ class CloudPersistenceService {
   }
 
   Future<List<Map<String, dynamic>>> _listStorageItems(String prefix) async {
-    try {
-      final result = await _storage.ref(prefix).listAll();
-      return result.items
-          .map((item) => {'name': item.name, 'fullPath': item.fullPath})
-          .toList();
-    } catch (_) {
-      return [];
+    final result = await _storage.ref(prefix).listAll();
+    final items = result.items
+        .map(
+          (item) => <String, dynamic>{
+            'name': item.name,
+            'fullPath': item.fullPath,
+          },
+        )
+        .toList();
+    for (final child in result.prefixes) {
+      items.addAll(await _listStorageItems(child.fullPath));
     }
+    return items;
   }
 
   Future<void> _deleteStoragePrefix(String prefix) async {

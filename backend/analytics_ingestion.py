@@ -10,8 +10,10 @@ from typing import Any
 
 try:
     from config import SETTINGS, get_secret, normalize_env
+    from telemetry_policy import KNOWN_EVENTS
 except ModuleNotFoundError:
     from .config import SETTINGS, get_secret, normalize_env
+    from .telemetry_policy import KNOWN_EVENTS
 
 
 LOGGER = logging.getLogger("navi.analytics")
@@ -86,10 +88,15 @@ def normalize_properties(properties: dict[str, Any] | None) -> dict[str, Any]:
     output: dict[str, Any] = {}
     for key, value in list((properties or {}).items())[:MAX_PROPERTY_COUNT]:
         safe_key = normalize_property_key(str(key))
+        if safe_key not in {'screen', 'source', 'enabled', 'success', 'count', 'days',
+                            'saved', 'loaded', 'synced', 'failed', 'duration_ms', 'status_code',
+                            'provider', 'mode', 'platform', 'model_version'}:
+            continue
         if value is None or isinstance(value, (bool, int, float)):
             output[safe_key] = value
-        elif isinstance(value, str):
-            output[safe_key] = value[:MAX_PROPERTY_STRING_LENGTH]
+        elif isinstance(value, str) and value in {'settings', 'journal', 'audio', 'today', 'web',
+                                                  'android', 'ios', 'v1', 'v2', 'whoop', 'google_health'}:
+            output[safe_key] = value
     return output
 
 
@@ -121,8 +128,12 @@ def _analytics_hash_salt() -> str:
         try:
             return get_secret(secret_name)
         except Exception:
-            LOGGER.exception("analytics_hash_salt_secret_failed")
-    return normalize_env(os.getenv("ANALYTICS_UID_HASH_SALT")) or SETTINGS.service_name
+            LOGGER.warning("analytics_hash_salt_secret_failed")
+    if SETTINGS.environment != 'production':
+        value = normalize_env(os.getenv('ANALYTICS_UID_HASH_SALT'))
+        if value:
+            return value
+    raise RuntimeError('A private analytics pseudonymization salt is required')
 
 
 def hash_uid(uid: str) -> str:
@@ -155,7 +166,7 @@ def normalize_event(
 
     return NormalizedAnalyticsEvent(
         event_id=(event_id or fallback_id)[:80],
-        event_name=normalize_event_name(event_name),
+        event_name=(normalize_event_name(event_name) if normalize_event_name(event_name) in KNOWN_EVENTS else 'other_event'),
         event_timestamp=timestamp.isoformat().replace("+00:00", "Z"),
         received_at=received_at.isoformat().replace("+00:00", "Z"),
         event_date=timestamp.date().isoformat(),

@@ -1,27 +1,32 @@
-# Cloud Build uploads happen before Docker exclusions; protect both boundaries.
-.git
-.git/**
-.env
-.env.*
-.firebase/**
-__pycache__/**
-**/__pycache__/**
-*.pyc
-*.log
-.venv/**
-venv/**
-env/**
+# Explicit source-only upload allowlist. Never upload model/training/runtime data.
+**
+!Dockerfile
+!.dockerignore
+!.gcloudignore
+!requirements.txt
+!*.py
+!ml/
+!ml/*.py
+!ml/feature_schema.json
+!ml/research_daily_feature_schema.json
+!sentiment/
+!sentiment/*.py
+# Last-match defense for all excluded private locations, including stray .py files.
+data/**
+ml/models/**
 logs/**
 user_runtime_data/**
 credentials/**
 tokens/**
-recovery_artifacts/**
-local_research_exports/**
-research_exports/**
+.env
+.env.*
 *.pem
 *.key
 *.p12
 *.p8
 *.mobileprovision
-# data/ and ml/ include required model/seed assets. They are not certified
-# synthetic by this file: obtain owner approval before uploading the context.
+.git/**
+
+recovery_artifacts/**
+local_research_exports/**
+research_exports/**

@@ -6,13 +6,46 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function activeAccount(userId) {
+      let state = /databases/$(database)/documents/_backend_account_state/$(userId);
+      return !exists(state) || get(state).data.status == 'active';
+    }
+    function readableAccount(userId) {
+      let state = /databases/$(database)/documents/_backend_account_state/$(userId);
+      return !exists(state) || get(state).data.status != 'deleted';
+    }
+    function deletingAccount(userId) {
+      let state = /databases/$(database)/documents/_backend_account_state/$(userId);
+      return exists(state) && get(state).data.status == 'deleting';
+    }
     function ownsUserDocument(userId) {
-      return signedIn() && request.auth.uid == userId;
+      return signedIn() && request.auth.uid == userId && readableAccount(userId);
+    }
+    function canWrite(userId) {
+      return ownsUserDocument(userId) && activeAccount(userId);
+    }
+    function markerPath(userId, kind, entryId) {
+      return /databases/$(database)/documents/users/$(userId)/sync_tombstones/$(kind + '__' + entryId);
+    }
+    function encryptedRecord(d) {
+      return d.schemaVersion == 1 && d.encryption is map &&
+        d.encryption.algorithm == 'aes-256-gcm' && d.encryption.ciphertext is string &&
+        d.encryption.nonce is string && d.encryption.mac is string;
+    }
+    function createVersion(userId, kind, entryId) {
+      return canWrite(userId) && !exists(markerPath(userId, kind, entryId)) &&
+        request.resource.data.baseUpdatedAt == null &&
+        request.resource.data.updatedAt is timestamp && encryptedRecord(request.resource.data);
+    }
+    function updateVersion(userId, kind, entryId) {
+      return canWrite(userId) && !exists(markerPath(userId, kind, entryId)) &&
+        request.resource.data.baseUpdatedAt == resource.data.updatedAt &&
+        request.resource.data.updatedAt > resource.data.updatedAt && encryptedRecord(request.resource.data);
     }
 
     // Provision owner membership through an administrator, never the client.
     function betaOwner() {
-      return signedIn() && exists(/databases/$(database)/documents/beta_feedback_owners/$(request.auth.uid));
+      return signedIn() && activeAccount(request.auth.uid) && exists(/databases/$(database)/documents/beta_feedback_owners/$(request.auth.uid));
     }
     function countValue(n) { return n is int && n >= 0 && n <= 100000; }
     function fiveCounts(a) {
@@ -40,36 +73,59 @@ service cloud.firestore {
     match /beta_feedback_snapshots/{userId} {
       allow get: if ownsUserDocument(userId) || betaOwner();
       allow list: if betaOwner();
-      allow create, update: if ownsUserDocument(userId) && validBetaSnapshot(request.resource.data);
+      allow create, update: if canWrite(userId) && validBetaSnapshot(request.resource.data);
       allow delete: if ownsUserDocument(userId);
     }
 
     match /users/{userId} {
-      allow read, create, update, delete: if ownsUserDocument(userId);
+      allow read, delete: if ownsUserDocument(userId);
+      allow create, update: if canWrite(userId);
 
       match /journal_entries/{entryId} {
-        allow read, create, update, delete: if ownsUserDocument(userId);
+        allow read: if ownsUserDocument(userId);
+        allow create: if createVersion(userId, 'journal_entries', entryId);
+        allow update: if updateVersion(userId, 'journal_entries', entryId);
+        allow delete: if ownsUserDocument(userId) && (deletingAccount(userId) ||
+          existsAfter(markerPath(userId, 'journal_entries', entryId)));
       }
 
       match /audio_entries/{entryId} {
-        allow read, create, update, delete: if ownsUserDocument(userId);
+        allow read: if ownsUserDocument(userId);
+        allow create: if createVersion(userId, 'audio_entries', entryId);
+        allow update: if updateVersion(userId, 'audio_entries', entryId);
+        allow delete: if ownsUserDocument(userId) && (deletingAccount(userId) ||
+          existsAfter(markerPath(userId, 'audio_entries', entryId)));
+      }
+
+      match /sync_tombstones/{markerId} {
+        allow read: if ownsUserDocument(userId);
+        allow create: if canWrite(userId) &&
+          request.resource.data.keys().hasOnly(['kind', 'entryId', 'deletedAt']) &&
+          request.resource.data.kind in ['journal_entries', 'audio_entries'] &&
+          request.resource.data.entryId is string &&
+          markerId == request.resource.data.kind + '__' + request.resource.data.entryId &&
+          request.resource.data.deletedAt == request.time;
+        allow update, delete: if false;
       }
 
       match /keyboard_sessions/{entryId} {
-        allow read, create, update, delete: if ownsUserDocument(userId);
+        allow read, delete: if ownsUserDocument(userId);
+        allow create, update: if canWrite(userId);
       }
 
       match /mood_predictions/{predictionId} {
-        allow read, create, update, delete: if ownsUserDocument(userId);
+        allow read, delete: if ownsUserDocument(userId);
+        allow create, update: if canWrite(userId);
       }
 
       match /evaluation_feedback/{feedbackId} {
-        allow read, create, update, delete: if ownsUserDocument(userId);
+        allow read, delete: if ownsUserDocument(userId);
+        allow create, update: if canWrite(userId);
       }
 
       match /profile/{docId} {
         allow read, delete: if ownsUserDocument(userId);
-        allow create, update: if ownsUserDocument(userId) &&
+        allow create, update: if canWrite(userId) &&
           (docId != 'account_cloud_key' ||
             (request.resource.data.keys().hasOnly(['format', 'algorithm', 'fingerprints', 'updatedAt']) &&
              request.resource.data.format == 'navi-account-key-fingerprints-v2' &&
@@ -80,21 +136,25 @@ service cloud.firestore {
       }
 
       match /notification_devices/{deviceId} {
-        allow read, create, update, delete: if ownsUserDocument(userId);
+        allow read, delete: if ownsUserDocument(userId);
+        allow create, update: if canWrite(userId);
       }
 
       match /consent_records/{recordId} {
-        allow read, create, delete: if ownsUserDocument(userId);
+        allow read, delete: if ownsUserDocument(userId);
+        allow create: if canWrite(userId);
         allow update: if false;
       }
 
       match /analytics_events/{eventId} {
-        allow read, create, delete: if ownsUserDocument(userId);
+        allow read, delete: if ownsUserDocument(userId);
+        allow create: if canWrite(userId);
         allow update: if false;
       }
 
       match /daily_analytics/{dayId} {
-        allow read, create, update, delete: if ownsUserDocument(userId);
+        allow read, delete: if ownsUserDocument(userId);
+        allow create, update: if canWrite(userId);
       }
 
       match /backend_ml_features/{recordId} {

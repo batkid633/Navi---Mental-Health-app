@@ -1,51 +1,20 @@
-# Use Python 3.11 slim image for smaller size
-FROM python:3.11-slim
-
-# Set working directory
+# Clean base: do not inherit unreviewed datasets or credentials from old images.
+FROM python:3.12-slim
 WORKDIR /app
-
-# Install system dependencies required for audio processing and ML libraries
-RUN apt-get update && apt-get install -y \
-    build-essential \
-    libsndfile1 \
-    ffmpeg \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential libsndfile1 ffmpeg \
     && rm -rf /var/lib/apt/lists/*
-
-# Copy requirements file
 COPY requirements.txt .
-
-# Install Python dependencies
-# Note: Upgrade pip first for better compatibility
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt && \
+RUN pip install --no-cache-dir -r requirements.txt && \
     python -m nltk.downloader vader_lexicon
-
-# Copy application code
-COPY app.py .
-COPY auth.py .
-COPY config.py .
-COPY analytics_ingestion.py .
-COPY biometric_normalization.py .
-COPY research_schema.py .
-COPY research_packets.py .
-COPY user_data.py .
-COPY fitbit_api.py .
-COPY whoop_api.py .
-COPY wearable_store.py .
+COPY *.py ./
 COPY sentiment/ ./sentiment/
 COPY ml/ ./ml/
-COPY data/ ./data/
-
-# Create logs directory
-RUN mkdir -p logs
-
-# Expose port 8080 (Cloud Run requirement)
+# The upload/build allowlists exclude data and trained artifacts. Approved weights
+# are fetched by managed identity from a pinned GCS bundle when serving needs them.
+RUN mkdir -p logs data ml/models user_runtime_data && \
+    useradd --create-home --uid 10001 navi && chown -R navi:navi /app
+USER navi
+ENV PORT=8080 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 EXPOSE 8080
-
-# Set environment variables
-ENV PORT=8080
-ENV PYTHONUNBUFFERED=1
-
-# Run FastAPI app with uvicorn
-# Cloud Run requires the app to listen on 0.0.0.0 and the PORT environment variable
-CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT} --workers 4"]
+CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT} --workers 1 --limit-concurrency 8"]

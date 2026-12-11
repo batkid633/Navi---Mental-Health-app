@@ -64,6 +64,7 @@ class RuntimeSettings:
     auth_required: bool = env_bool("AUTH_REQUIRED", IS_PRODUCTION)
     request_timeout_seconds: int = env_int("REQUEST_TIMEOUT_SECONDS", 60)
     rate_limit_per_minute: int = env_int("RATE_LIMIT_PER_MINUTE", 120)
+    preauth_rate_limit_per_minute: int = env_int("PREAUTH_RATE_LIMIT_PER_MINUTE", 600)
     outbound_timeout_seconds: int = env_int("OUTBOUND_TIMEOUT_SECONDS", 15)
     secret_manager_project_id: str | None = normalize_env(
         os.getenv("SECRET_MANAGER_PROJECT_ID")

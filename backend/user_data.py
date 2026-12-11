@@ -91,51 +91,67 @@ def _feature_collections(user_id):
     return [legacy, canonical]
 
 
-def persist_user_feature_records(user_id: str, records: list[dict[str, Any]]) -> int:
-    collection = _feature_collection(user_id)
-    if collection is None:
-        return 0
-
-    saved = 0
+def load_user_feature_records(user_id: str) -> list[dict[str, Any]]:
     try:
-        for record in records:
-            date_value = str(record.get("date") or "").strip()
-            if not date_value:
-                continue
-            doc_id = re.sub(r"[^0-9A-Za-z_.-]", "_", date_value)
-            collection.document(doc_id).set(record, merge=True)
-            saved += 1
-    except Exception:
-        return 0
-    return saved
+        from runtime_store import read_collection
+    except ModuleNotFoundError:
+        from .runtime_store import read_collection
+    # Legacy hashed paths are read first; canonical records win by date.
+    from firebase_admin import firestore
+    if not _ensure_firebase_app():
+        raise RuntimeError("Durable feature storage is unavailable")
+    try:
+        from runtime_store import client, check_active
+    except ModuleNotFoundError:
+        from .runtime_store import client, check_active
+    check_active(client(), user_id)
+    records = {}
+    for collection in _feature_collections(user_id):
+        for doc in collection.stream():
+            record = doc.to_dict()
+            if record and record.get('date'):
+                records[str(record['date'])] = record
+    # Validate the durable lifecycle before and after the read, even for legacy data.
+    try:
+        from runtime_store import client, check_active
+    except ModuleNotFoundError:
+        from .runtime_store import client, check_active
+    check_active(client(), user_id)
+    return list(records.values())
+
+
+def load_dataset_frame(user_id: str | None = None) -> pd.DataFrame:
+    if user_id:
+        rows = load_user_feature_records(user_id)
+        return model_dataset_frame(rows) if rows else pd.DataFrame()
+    # Explicit offline/admin training only; authenticated callers never enter here.
+    return pd.read_csv(GLOBAL_DATA_DIR / 'ml_daily_dataset.csv')
+
+
+def persist_user_feature_records(user_id: str, records: list[dict[str, Any]]) -> int:
+    try:
+        from runtime_store import write_records
+    except ModuleNotFoundError:
+        from .runtime_store import write_records
+    pairs = []
+    for record in records:
+        raw_date = record.get('date')
+        date_value = raw_date.date().isoformat() if isinstance(raw_date, datetime) else str(raw_date or '')
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date_value):
+            raise ValueError('A valid feature date is required')
+        pairs.append((date_value, {**_json_safe(record), 'date': date_value}))
+    try:
+        from biometric_normalization import preserve_biometrics
+    except ModuleNotFoundError:
+        from .biometric_normalization import preserve_biometrics
+    return write_records(user_id, 'backend_ml_features', pairs,
+                         merge_record=lambda old, new: _json_safe(preserve_biometrics([new], [old])[0]))
 
 
 def hydrate_user_dataset_from_firestore(user_id: str) -> bool:
-    try:
-        docs = [doc for collection in _feature_collections(user_id) for doc in collection.stream()]
-    except Exception:
-        return False
-    if not docs:
-        return False
-
-    rows = [doc.to_dict() for doc in docs if doc.to_dict()]
-    if not rows:
-        return False
-
-    df = model_dataset_frame(rows).drop_duplicates(subset=["date"], keep="last")
-    if "date" not in df.columns:
-        return False
-
-    df["date"] = pd.to_datetime(df["date"], errors="coerce")
-    df = df.dropna(subset=["date"]).sort_values("date")
-    if df.empty:
-        return False
-
-    dataset_path = user_dataset_path(user_id)
-    daily_features_path = user_daily_features_path(user_id)
-    df.to_csv(dataset_path, index=False)
-    df.to_csv(daily_features_path, index=False)
-    return True
+    # Kept for callers that only need to test for available owned history.
+    # Online inference uses the in-memory durable frame, never a replica-local CSV.
+    return not load_dataset_frame(user_id).empty
 
 
 def _json_safe(value: Any) -> Any:
@@ -161,61 +177,48 @@ def _json_safe(value: Any) -> Any:
 
 
 def export_user_runtime_data(user_id: str) -> dict[str, Any]:
-    runtime_dir = user_dir(user_id)
-    files = {}
-    for path in runtime_dir.rglob("*"):
-        if path.is_file():
-            files[str(path.relative_to(runtime_dir)).replace("\\", "/")] = path.read_text(
-                encoding="utf-8",
-                errors="replace",
-            )
-
-    firestore_features: dict[str, Any] = {}
-    for collection in _feature_collections(user_id):
-        for doc in collection.stream():
-            firestore_features[doc.id] = _json_safe(doc.to_dict())
-
+    try:
+        from runtime_store import read_collection
+    except ModuleNotFoundError:
+        from .runtime_store import read_collection
     return {
-        "runtime_files": files,
-        "firestore_backend_ml_features": firestore_features,
+        'runtime_files': {},
+        'firestore_backend_ml_features': {str(row['date']): _json_safe(row) for row in load_user_feature_records(user_id)},
+        'prediction_history': read_collection(user_id, 'backend_prediction_events'),
+        'insight_cache': read_collection(user_id, 'backend_insight_cache'),
     }
 
 
 def delete_user_runtime_data(user_id: str) -> dict[str, Any]:
+    try:
+        from runtime_store import begin_deletion, client, user_collection, account_state
+    except ModuleNotFoundError:
+        from .runtime_store import begin_deletion, client, user_collection, account_state
+    begin_deletion(user_id)
+    db = client()
+    deleted = 0
+    for collection in [*_feature_collections(user_id), *[
+        user_collection(db, user_id, name) for name in
+        ('wearable_connections', 'backend_prediction_events', 'backend_insight_cache')]]:
+        while True:
+            docs = list(collection.limit(100).stream())
+            if not docs:
+                break
+            batch = db.batch()
+            for doc in docs:
+                batch.delete(doc.reference)
+            batch.commit()
+            deleted += len(docs)
+    db.collection('beta_feedback_snapshots').document(user_id).delete()
     runtime_dir = USER_DATA_DIR / user_storage_key(user_id)
-    resolved_runtime_dir = runtime_dir.resolve()
-    resolved_user_data_dir = USER_DATA_DIR.resolve()
-    if resolved_user_data_dir not in resolved_runtime_dir.parents:
-        raise RuntimeError("Refusing to delete path outside user runtime data")
-    # Delete remote copies first. Propagate failures so clients retain their
-    # account/local data and can retry; never report a swallowed failure as zero.
-    deleted_feature_docs = 0
-    for collection in _feature_collections(user_id):
-        for doc in collection.stream():
-            doc.reference.delete()
-            deleted_feature_docs += 1
-    from firebase_admin import firestore
-    client = firestore.client()
-    for doc in client.collection("users").document(user_id).collection("wearable_connections").stream():
-        doc.reference.delete()
-    client.collection("beta_feedback_snapshots").document(user_id).delete()
-    deleted_runtime_dir = runtime_dir.exists()
-    if deleted_runtime_dir:
+    if runtime_dir.exists():
         shutil.rmtree(runtime_dir)
-    return {
-        "deleted_runtime_dir": deleted_runtime_dir,
-        "deleted_feature_docs": deleted_feature_docs,
-    }
+    # Other replicas cannot use old files: every authenticated read checks the
+    # permanent shared deletion marker and no online path reads these caches.
+    return {'deleted_runtime_dir': True, 'deleted_feature_docs': deleted, 'status': (account_state(db, user_id).get().to_dict() or {}).get('status', 'deleting')}
 
 
 def active_dataset_path(user_id: str | None = None) -> Path:
     if user_id:
-        user_path = user_dataset_path(user_id)
-        if user_path.exists():
-            return user_path
-        if user_id == "local-dev":
-            return GLOBAL_DATA_DIR / "ml_daily_dataset.csv"
-        hydrate_user_dataset_from_firestore(user_id)
-        if user_path.exists():
-            return user_path
-    return GLOBAL_DATA_DIR / "ml_daily_dataset.csv"
+        raise ValueError('Authenticated datasets must use the durable in-memory reader')
+    return GLOBAL_DATA_DIR / 'ml_daily_dataset.csv'

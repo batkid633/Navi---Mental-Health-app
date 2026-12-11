@@ -7,9 +7,9 @@ import numpy as np
 import pandas as pd
 
 try:
-    from user_data import active_dataset_path
+    from user_data import load_dataset_frame
 except ModuleNotFoundError:
-    from ..user_data import active_dataset_path
+    from ..user_data import load_dataset_frame
 
 
 JOURNAL_COLUMNS = [
@@ -61,10 +61,9 @@ HORIZONS = [1, 3, 7, 14]
 
 
 def _load_dataset(user_id: str | None = None) -> pd.DataFrame:
-    path = active_dataset_path(user_id)
-    if not Path(path).exists():
+    df = load_dataset_frame(user_id)
+    if df.empty:
         return pd.DataFrame()
-    df = pd.read_csv(path)
     if "date" in df.columns:
         df["date"] = pd.to_datetime(df["date"], errors="coerce")
         df = df.dropna(subset=["date"]).sort_values("date")

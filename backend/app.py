@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, ValidationError
 from pathlib import Path
 import asyncio
 import csv
-from collections import defaultdict, deque
+from collections import defaultdict, deque, OrderedDict
 import hashlib
 import tempfile
 import os
@@ -56,7 +56,7 @@ try:
         train_trajectory_v2,
     )
     from ml.feature_loader import load_features_for_date
-    from ml.llm_insights import generate_insight, get_llm_insight, save_cached_insight
+    from ml.llm_insights import generate_insight, get_llm_insight, save_cached_insight, fallback_insight
     from ml.insight_trends import load_insight_trends
     from ml.audio_mood import predict_audio_mood, analyze_audio_comprehensive, train_audio_mood_model, generate_emotional_intervention, analyze_mfcc_deep
     from ml.train_next_day_mood import train_next_day_model
@@ -66,6 +66,7 @@ try:
         delete_user_runtime_data,
         export_user_runtime_data,
         persist_user_feature_records,
+        load_dataset_frame,
         user_daily_features_path,
         user_dataset_path,
         user_logs_dir,
@@ -99,7 +100,7 @@ except ModuleNotFoundError:
         train_trajectory_v2,
     )
     from .ml.feature_loader import load_features_for_date
-    from .ml.llm_insights import generate_insight, get_llm_insight, save_cached_insight
+    from .ml.llm_insights import generate_insight, get_llm_insight, save_cached_insight, fallback_insight
     from .ml.insight_trends import load_insight_trends
     from .ml.audio_mood import predict_audio_mood, analyze_audio_comprehensive, train_audio_mood_model, generate_emotional_intervention, analyze_mfcc_deep
     from .ml.train_next_day_mood import train_next_day_model
@@ -109,12 +110,14 @@ except ModuleNotFoundError:
         delete_user_runtime_data,
         export_user_runtime_data,
         persist_user_feature_records,
+        load_dataset_frame,
         user_daily_features_path,
         user_dataset_path,
         user_logs_dir,
     )
 
 STARTED_AT = time.time()
+_audio_slots = asyncio.Semaphore(1)
 MONITORING_STATE = {
     "requests_total": 0,
     "requests_by_path": defaultdict(int),
@@ -168,7 +171,7 @@ logger = logging.getLogger("navi.api")
 
 app = FastAPI(title="Navi Backend", version=SETTINGS.service_version)
 
-_rate_limit_windows: dict[str, deque[float]] = defaultdict(deque)
+_rate_limit_windows: dict[str, deque[float]] = OrderedDict()
 MAX_DAILY_FEATURE_RECORDS = 400
 MAX_AUDIO_UPLOAD_BYTES = int(os.getenv("MAX_AUDIO_UPLOAD_BYTES", str(25 * 1024 * 1024)))
 ALLOWED_AUDIO_MODES = {"emotional_venting", "deeper_analysis"}
@@ -239,6 +242,9 @@ def _cors_origin_regex() -> str | None:
         return None
     return r"https?://(localhost|127\.0\.0\.1)(:\d+)?"
 
+from request_guard import RequestBodyLimit
+app.add_middleware(RequestBodyLimit)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
@@ -250,18 +256,13 @@ app.add_middleware(
 
 
 def _client_ip(request: Request) -> str:
-    forwarded_for = request.headers.get("x-forwarded-for")
-    if forwarded_for:
-        return forwarded_for.split(",", 1)[0].strip()
-    if request.client:
-        return request.client.host
-    return "unknown"
+    # Do not trust caller-supplied forwarded headers without an explicitly
+    # configured ingress trust boundary. This coarse pre-auth limit is per peer;
+    # verified-account quotas are shared across replicas in runtime_store.
+    return request.client.host if request.client else "unknown"
 
 
 def _rate_limit_key(request: Request) -> str:
-    authorization = request.headers.get("authorization")
-    if authorization:
-        return hashlib.sha256(authorization.encode("utf-8")).hexdigest()
     return _client_ip(request)
 
 
@@ -274,9 +275,11 @@ def log_product_event(
     current_user: CurrentUser,
     metadata: dict | None = None,
 ) -> None:
+    if os.getenv('PRODUCT_ANALYTICS_ENABLED', '').lower() != 'true':
+        return
     safe_metadata = {}
     for key, value in (metadata or {}).items():
-        if value is None or isinstance(value, (str, int, float, bool)):
+        if value is None or isinstance(value, (int, float, bool)):
             safe_metadata[str(key)] = value
     MONITORING_STATE["product_events"][event_name] += 1
     logger.info(
@@ -311,7 +314,7 @@ def log_product_event(
                 },
             )
     except Exception:
-        logger.exception(
+        logger.warning(
             "backend_product_event_bigquery_failed",
             extra={
                 "event_name": "analytics_ingestion_failed",
@@ -322,16 +325,21 @@ def log_product_event(
 
 
 def _is_rate_limited(request: Request) -> bool:
-    if SETTINGS.rate_limit_per_minute <= 0:
+    if SETTINGS.preauth_rate_limit_per_minute <= 0:
         return False
     if request.url.path in {"/health", "/live", "/ready"}:
         return False
 
     now = time.monotonic()
-    window = _rate_limit_windows[_rate_limit_key(request)]
+    key = _rate_limit_key(request)
+    if key not in _rate_limit_windows:
+        if len(_rate_limit_windows) >= 4096:
+            _rate_limit_windows.pop(next(iter(_rate_limit_windows)))
+        _rate_limit_windows[key] = deque()
+    window = _rate_limit_windows[key]
     while window and now - window[0] > 60:
         window.popleft()
-    if len(window) >= SETTINGS.rate_limit_per_minute:
+    if len(window) >= SETTINGS.preauth_rate_limit_per_minute:
         return True
     window.append(now)
     return False
@@ -339,7 +347,7 @@ def _is_rate_limited(request: Request) -> bool:
 
 @app.middleware("http")
 async def production_guardrails(request: Request, call_next):
-    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+    request_id = str(uuid.uuid4())
     started = time.perf_counter()
     status_code = 500
 
@@ -366,12 +374,12 @@ async def production_guardrails(request: Request, call_next):
                 headers={"x-request-id": request_id},
             )
         except Exception:
-            logger.exception(
+            logger.warning(
                 "request_failed",
                 extra={
                     "request_id": request_id,
                     "method": request.method,
-                    "path": request.url.path,
+                    "path": getattr(request.scope.get("route"), "path", "<unmatched>"),
                     "client": _client_ip(request),
                 },
             )
@@ -384,7 +392,7 @@ async def production_guardrails(request: Request, call_next):
 
     duration_ms = round((time.perf_counter() - started) * 1000, 2)
     MONITORING_STATE["requests_total"] += 1
-    MONITORING_STATE["requests_by_path"][request.url.path] += 1
+    MONITORING_STATE["requests_by_path"][getattr(request.scope.get("route"), "path", "<unmatched>")] += 1
     MONITORING_STATE["requests_by_status"][str(status_code)] += 1
     MONITORING_STATE["last_request_at"] = datetime.utcnow().isoformat() + "Z"
     logger.info(
@@ -392,7 +400,7 @@ async def production_guardrails(request: Request, call_next):
         extra={
             "request_id": request_id,
             "method": request.method,
-            "path": request.url.path,
+            "path": getattr(request.scope.get("route"), "path", "<unmatched>"),
             "status_code": status_code,
             "duration_ms": duration_ms,
             "client": _client_ip(request),
@@ -422,46 +430,10 @@ def make_json_safe(obj):
     return obj
 
 def log_prediction_event(event: dict):
-    """
-    Writes:
-    - numeric fields → CSV (for ML analysis)
-    - full event → JSONL (for traceability)
-    """
+    # Durable, account-scoped history; never acknowledge a replica-local log.
+    from runtime_store import save_event
+    save_event(event['user_id'], make_json_safe(event))
 
-    # ---- CSV (ML-friendly) ----
-    prediction_log = _prediction_log_for(event["user_id"])
-    insight_log = _insight_log_for(event["user_id"])
-    csv_exists = prediction_log.exists()
-
-    with open(prediction_log, "a", newline="") as f:
-        writer = csv.DictWriter(
-            f,
-            fieldnames=[
-                "timestamp",
-                "user_id",
-                "date",
-                "model_version",
-                "predicted_delta",
-                "confidence",
-            ],
-        )
-
-        if not csv_exists:
-            writer.writeheader()
-
-        writer.writerow({
-            "timestamp": event["timestamp"],
-            "user_id": event["user_id"],
-            "date": event["date"],
-            "model_version": event["model_version"],
-            "predicted_delta": event["predicted_delta"],
-            "confidence": event["confidence"],
-        })
-
-    # ---- JSONL (full context) ----
-    with open(insight_log, "a") as f:
-        safe_event = make_json_safe(event)
-        f.write(json.dumps(safe_event) + "\n")
 
 class JournalRequest(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
@@ -485,6 +457,7 @@ class AnalyticsBatchRequest(BaseModel):
 @app.post("/analytics/events")
 def ingest_analytics_events(
     req: AnalyticsBatchRequest,
+    request: Request,
     current_user: CurrentUser = Depends(get_current_user),
 ):
     if not req.events:
@@ -496,6 +469,8 @@ def ingest_analytics_events(
     if len(req.events) > 50:
         raise HTTPException(status_code=422, detail="At most 50 events per batch")
 
+    if request.headers.get('x-navi-analytics-consent') != 'analytics-v1':
+        raise HTTPException(status_code=403, detail='Optional analytics consent is required')
     normalized_events = [
         normalize_event(
             event_id=event.event_id,
@@ -515,7 +490,7 @@ def ingest_analytics_events(
     try:
         result = analytics_sink.insert_events(normalized_events)
     except Exception as exc:
-        logger.exception(
+        logger.warning(
             "analytics_bigquery_insert_failed",
             extra={
                 "event_name": "analytics_ingestion_failed",
@@ -567,7 +542,7 @@ def sentiment_endpoint(req: JournalRequest, current_user: CurrentUser = Depends(
         log_product_event("sentiment_requested", current_user)
         return analyze_sentiment(req.text)
     except Exception:
-        logger.exception("sentiment_analysis_failed")
+        logger.warning("sentiment_analysis_failed")
         log_product_event("sentiment_failed", current_user)
         return {
             "sentiment": 0.0,
@@ -811,7 +786,7 @@ def delete_my_backend_data(current_user: CurrentUser = Depends(get_current_user)
     try:
         result = delete_user_runtime_data(current_user.uid)
     except Exception:
-        logger.exception("account_data_delete_incomplete")
+        logger.warning("account_data_delete_incomplete")
         raise HTTPException(status_code=503, detail="Data deletion is incomplete; keep the account and retry")
     return {
         "user_id": current_user.uid,
@@ -819,16 +794,29 @@ def delete_my_backend_data(current_user: CurrentUser = Depends(get_current_user)
         **result,
     }
 
+@app.post("/data/deletion/complete")
+def complete_account_deletion(current_user: CurrentUser = Depends(get_current_user)):
+    try:
+        from runtime_store import complete_deletion
+        complete_deletion(current_user.uid)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Deletion reconciliation is incomplete; retain local data and retry")
+    return {'complete': True}
+
+
 @app.post("/predict/tomorrow")
-def predict_tomorrow(req: PredictRequest, current_user: CurrentUser = Depends(get_current_user)):
+def predict_tomorrow(req: PredictRequest, request: Request, current_user: CurrentUser = Depends(get_current_user)):
     req.date = _parse_iso_date(req.date)
-    
-    features = load_features_for_date(req.date, current_user.uid)
-    
+
+    try:
+        features = load_features_for_date(req.date, current_user.uid)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Owned feature data is unavailable; sync and retry")
+
     try:
         result = predict_current(features, current_user.uid, primary=req.model, issue_date=req.date)
     except Exception:
-        logger.exception("tomorrow_prediction_failed")
+        logger.warning("tomorrow_prediction_failed")
         raise HTTPException(status_code=503, detail="A current forecast is unavailable; no neutral score was substituted")
 
     event = {
@@ -852,6 +840,8 @@ def predict_tomorrow(req: PredictRequest, current_user: CurrentUser = Depends(ge
     }
     if result.get("primary_model") == "v2":
         insight = result["insight"]
+    elif request.headers.get('x-navi-inference-consent') != 'global-v2':
+        insight = fallback_insight(insight_context)
     elif req.force_reload == True:
         insight = generate_insight(insight_context)
         # Force reload bypasses the cache but still writes into the user-scoped
@@ -888,11 +878,14 @@ def predict_mood_trajectory(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     req.date = _parse_iso_date(req.date)
-    features = load_features_for_date(req.date, current_user.uid)
+    try:
+        features = load_features_for_date(req.date, current_user.uid)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Owned feature data is unavailable; sync and retry")
     try:
         result = predict_current(features, current_user.uid, primary=req.model, issue_date=req.date)
     except Exception:
-        logger.exception("trajectory_prediction_failed")
+        logger.warning("trajectory_prediction_failed")
         raise HTTPException(status_code=500, detail="Trajectory prediction failed")
 
     log_product_event(
@@ -914,7 +907,10 @@ def predict_mood_trajectory_v2(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     req.date = _parse_iso_date(req.date)
-    features = load_features_for_date(req.date, current_user.uid)
+    try:
+        features = load_features_for_date(req.date, current_user.uid)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Owned feature data is unavailable; sync and retry")
     try:
         result = predict_current(features, current_user.uid, primary=req.model, issue_date=req.date)
         log_product_event(
@@ -927,7 +923,7 @@ def predict_mood_trajectory_v2(
         )
         return result
     except Exception:
-        logger.exception("trajectory_v2_prediction_failed")
+        logger.warning("trajectory_v2_prediction_failed")
         raise HTTPException(status_code=500, detail="Trajectory v2 prediction failed")
 
 @app.post("/ml/daily-features")
@@ -950,10 +946,11 @@ def save_daily_features(
     if not rows:
         return {"saved": 0}
 
-    existing_path = user_dataset_path(current_user.uid)
-    if existing_path.exists():
-        existing_rows = pd.read_csv(existing_path).to_dict("records")
+    try:
+        existing_rows = load_dataset_frame(current_user.uid).to_dict('records')
         rows = preserve_biometrics(rows, existing_rows)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Durable feature storage is unavailable")
 
     rows = [
         enrich_research_record(row, user_id_hash=_user_hash(current_user.uid))
@@ -962,13 +959,14 @@ def save_daily_features(
     df = model_dataset_frame(rows)
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
     df = df.dropna(subset=["date"])
-    df = df.sort_values("date")
+    df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
 
-    feature_path = user_daily_features_path(current_user.uid)
-    dataset_path = user_dataset_path(current_user.uid)
-    df.to_csv(feature_path, index=False)
-    df.to_csv(dataset_path, index=False)
-    durable_saved = persist_user_feature_records(current_user.uid, rows)
+    try:
+        durable_saved = persist_user_feature_records(current_user.uid, df.to_dict('records'))
+        if durable_saved != len(df):
+            raise RuntimeError('Incomplete durable save')
+    except Exception:
+        raise HTTPException(status_code=503, detail="Durable save failed; retry the same records")
     log_product_event(
         "daily_features_saved",
         current_user,
@@ -983,8 +981,6 @@ def save_daily_features(
     return {
         "saved": len(df),
         "durable_saved": durable_saved,
-        "feature_path": str(feature_path),
-        "dataset_path": str(dataset_path),
         "schema_name": RESEARCH_DAILY_FEATURE_SCHEMA_NAME,
         "schema_version": RESEARCH_DAILY_FEATURE_SCHEMA_VERSION,
         "model_columns": MODEL_DATASET_COLUMNS,
@@ -1060,82 +1056,87 @@ async def analyze_audio(
         raise HTTPException(status_code=400, detail="Unknown analysis mode")
     if file.content_type and file.content_type not in ALLOWED_AUDIO_CONTENT_TYPES:
         raise HTTPException(status_code=415, detail="Unsupported audio content type")
-    content = await file.read()
-    if len(content) > MAX_AUDIO_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Audio upload too large")
-
+    temp_path = None
     try:
-        # Save uploaded file temporarily
         with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as temp_file:
             temp_path = temp_file.name
-            temp_file.write(content)
-
-        try:
-            if mode == "emotional_venting":
-                # Exploratory ML model for emotional venting
-                mood_result = predict_audio_mood(temp_path, current_user.uid)
-                audio_analysis = analyze_audio_comprehensive(temp_path)
-                
-                # Add intervention suggestions based on mood
-                intervention = generate_emotional_intervention(mood_result)
-                log_product_event(
-                    "audio_analyzed",
-                    current_user,
-                    {
-                        "mode": mode,
-                        "model_status": mood_result.get("model_status")
-                        if isinstance(mood_result, dict)
-                        else None,
-                        "personalized": mood_result.get("personalized")
-                        if isinstance(mood_result, dict)
-                        else None,
-                    },
-                )
-                
-                return {
-                    "filename": _safe_upload_name(file.filename),
-                    "mode": mode,
-                    "mood_analysis": mood_result,
-                    "audio_features": audio_analysis,
-                    "intervention": intervention
-                }
-            elif mode == "deeper_analysis":
-                # Deep MFCC analysis for structured assessment
-                mood_result = predict_audio_mood(temp_path, current_user.uid)
-                audio_analysis = analyze_audio_comprehensive(temp_path)
-                mfcc_analysis = analyze_mfcc_deep(temp_path)
-                log_product_event(
-                    "audio_analyzed",
-                    current_user,
-                    {
-                        "mode": mode,
-                        "model_status": mood_result.get("model_status")
-                        if isinstance(mood_result, dict)
-                        else None,
-                        "personalized": mood_result.get("personalized")
-                        if isinstance(mood_result, dict)
-                        else None,
-                    },
-                )
-                
-                return {
-                    "filename": _safe_upload_name(file.filename),
-                    "mode": mode,
-                    "mood_analysis": mood_result,
-                    "audio_features": audio_analysis,
-                    "mfcc_analysis": mfcc_analysis
-                }
-                
-        finally:
-            # Clean up temp file
+            total = 0
+            while True:
+                chunk = await file.read(64 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_AUDIO_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Audio upload too large")
+                temp_file.write(chunk)
+        if total == 0:
+            raise HTTPException(status_code=400, detail="Audio upload is empty")
+        from starlette.concurrency import run_in_threadpool
+        async with _audio_slots:
+            return await run_in_threadpool(_analyze_audio_file, temp_path, mode, current_user, _safe_upload_name(file.filename))
+    finally:
+        await file.close()
+        if temp_path and os.path.exists(temp_path):
             os.unlink(temp_path)
 
-    except HTTPException:
-        raise
-    except Exception:
-        logger.exception("audio_analysis_failed")
-        log_product_event("audio_analysis_failed", current_user, {"mode": mode})
-        raise HTTPException(status_code=500, detail="Audio analysis failed")
+
+def _analyze_audio_file(temp_path, mode, current_user, filename):
+    if mode == "emotional_venting":
+        # Exploratory ML model for emotional venting
+        mood_result = predict_audio_mood(temp_path, current_user.uid)
+        audio_analysis = analyze_audio_comprehensive(temp_path)
+
+        # Add intervention suggestions based on mood
+        intervention = generate_emotional_intervention(mood_result)
+        log_product_event(
+            "audio_analyzed",
+            current_user,
+            {
+                "mode": mode,
+                "model_status": mood_result.get("model_status")
+                if isinstance(mood_result, dict)
+                else None,
+                "personalized": mood_result.get("personalized")
+                if isinstance(mood_result, dict)
+                else None,
+            },
+        )
+
+        return {
+            "filename": filename,
+            "mode": mode,
+            "mood_analysis": mood_result,
+            "audio_features": audio_analysis,
+            "intervention": intervention
+        }
+    elif mode == "deeper_analysis":
+        # Deep MFCC analysis for structured assessment
+        mood_result = predict_audio_mood(temp_path, current_user.uid)
+        audio_analysis = analyze_audio_comprehensive(temp_path)
+        mfcc_analysis = analyze_mfcc_deep(temp_path)
+        log_product_event(
+            "audio_analyzed",
+            current_user,
+            {
+                "mode": mode,
+                "model_status": mood_result.get("model_status")
+                if isinstance(mood_result, dict)
+                else None,
+                "personalized": mood_result.get("personalized")
+                if isinstance(mood_result, dict)
+                else None,
+            },
+        )
+
+        return {
+            "filename": filename,
+            "mode": mode,
+            "mood_analysis": mood_result,
+            "audio_features": audio_analysis,
+            "mfcc_analysis": mfcc_analysis
+        }
+
+
 
 @app.post("/audio/train")
 def train_audio_model(
@@ -1153,7 +1154,7 @@ def train_audio_model(
     except HTTPException:
         raise
     except Exception:
-        logger.exception("audio_training_failed")
+        logger.warning("audio_training_failed")
         raise HTTPException(status_code=500, detail="Training failed")
 
 def _service_info() -> dict:
@@ -1238,7 +1239,7 @@ def whoop_connect(
             "redirect_uri": redirect_uri,
         }
     except Exception:
-        logger.exception("whoop_connect_failed")
+        logger.warning("whoop_connect_failed")
         raise HTTPException(status_code=500, detail="WHOOP connect failed")
 
 @app.get("/whoop/status")
@@ -1246,7 +1247,7 @@ def whoop_status(current_user: CurrentUser = Depends(get_current_user)):
     try:
         return whoop_api.get_whoop_status(user_id=current_user.uid)
     except Exception:
-        logger.exception("whoop_status_failed")
+        logger.warning("whoop_status_failed")
         raise HTTPException(status_code=500, detail="WHOOP status failed")
 
 @app.get("/fitbit/connect")
@@ -1265,10 +1266,10 @@ def fitbit_connect(
     except RuntimeError as exc:
         if "credentials are not configured" in str(exc):
             raise HTTPException(status_code=503, detail=str(exc))
-        logger.exception("fitbit_connect_failed")
+        logger.warning("fitbit_connect_failed")
         raise HTTPException(status_code=500, detail="Fitbit connect failed")
     except Exception:
-        logger.exception("fitbit_connect_failed")
+        logger.warning("fitbit_connect_failed")
         raise HTTPException(status_code=500, detail="Fitbit connect failed")
 
 @app.get("/fitbit/status")
@@ -1276,7 +1277,7 @@ def fitbit_status(current_user: CurrentUser = Depends(get_current_user)):
     try:
         return fitbit_api.get_fitbit_status(user_id=current_user.uid)
     except Exception:
-        logger.exception("fitbit_status_failed")
+        logger.warning("fitbit_status_failed")
         raise HTTPException(status_code=500, detail="Fitbit status failed")
 
 @app.get("/apple-health/status")
@@ -1376,31 +1377,7 @@ def _merge_biometric_metrics_into_user_dataset(
     user_id: str,
     metric_rows: list[dict],
 ) -> dict:
-    dataset_path = user_dataset_path(user_id)
-    if dataset_path.exists():
-        df = pd.read_csv(dataset_path)
-    else:
-        global_dataset = BACKEND_DIR / "data" / "ml_daily_dataset.csv"
-        if user_id == "local-dev" and global_dataset.exists():
-            df = pd.read_csv(global_dataset)
-        else:
-            df = pd.DataFrame(columns=["date"])
-
-    if (
-        user_id == "local-dev"
-        and "sentiment_today" not in df.columns
-        or (
-            user_id == "local-dev"
-            and "sentiment_today" in df.columns
-            and df["sentiment_today"].notna().sum() == 0
-        )
-    ):
-        global_dataset = BACKEND_DIR / "data" / "ml_daily_dataset.csv"
-        if global_dataset.exists():
-            base = pd.read_csv(global_dataset)
-            df = pd.concat([base, df], ignore_index=True)
-            df = df.drop_duplicates(subset=["date"], keep="last")
-
+    df = load_dataset_frame(user_id)
     if "date" not in df.columns:
         df["date"] = None
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
@@ -1450,16 +1427,17 @@ def _merge_biometric_metrics_into_user_dataset(
     df = df.reset_index(drop=True).sort_values("date")
     df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.date.astype(str)
     df = model_dataset_frame(df.to_dict("records"))
-    dataset_path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(dataset_path, index=False)
-    df.to_csv(user_daily_features_path(user_id), index=False)
 
     records = df[df["date"].isin(incoming["date"].dt.date.astype(str))].to_dict("records")
-    durable_saved = persist_user_feature_records(user_id, records)
+    try:
+        durable_saved = persist_user_feature_records(user_id, records)
+        if durable_saved != len(records):
+            raise RuntimeError('Incomplete durable save')
+    except Exception:
+        raise HTTPException(status_code=503, detail="Durable biometric save failed; retry")
     return {
         "saved": len(records),
         "durable_saved": durable_saved,
-        "dataset_path": str(dataset_path),
         "date_start": incoming["date"].min().date().isoformat(),
         "date_end": incoming["date"].max().date().isoformat(),
     }
@@ -1480,7 +1458,7 @@ def whoop_callback(request: Request, code: str | None = None, state: str | None 
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception:
-        logger.exception("whoop_callback_failed")
+        logger.warning("whoop_callback_failed")
         raise HTTPException(status_code=500, detail="WHOOP callback failed")
 
 @app.post("/whoop/sync")
@@ -1517,7 +1495,7 @@ def whoop_sync_daily_metrics(
             "detail": "WHOOP is not connected.",
         }
     except Exception:
-        logger.exception("whoop_sync_failed")
+        logger.warning("whoop_sync_failed")
         raise HTTPException(status_code=500, detail="WHOOP sync failed")
 
 @app.post("/fitbit/sync")
@@ -1567,7 +1545,7 @@ def google_health_sync_daily_metrics(
             "detail": "Google Health is not connected.",
         }
     except Exception:
-        logger.exception("google_health_sync_failed")
+        logger.warning("google_health_sync_failed")
         raise HTTPException(status_code=500, detail="Google Health sync failed")
 
 @app.get("/fitbit/callback")
@@ -1586,7 +1564,7 @@ def fitbit_callback(request: Request, code: str | None = None, state: str | None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception:
-        logger.exception("fitbit_callback_failed")
+        logger.warning("fitbit_callback_failed")
         raise HTTPException(status_code=500, detail="Fitbit callback failed")
 
 @app.post("/whoop/retrain")
@@ -1598,7 +1576,7 @@ def whoop_retrain(
         background_tasks.add_task(train_next_day_model, True)
         return {"message": "Retraining started"}
     except Exception:
-        logger.exception("whoop_retrain_failed")
+        logger.warning("whoop_retrain_failed")
         raise HTTPException(status_code=500, detail="Retraining failed")
 
 @app.get("/insights/trends")
@@ -1613,7 +1591,7 @@ def get_insight_trends(
             "data": data
         }
     except Exception:
-        logger.exception("insight_trends_failed")
+        logger.warning("insight_trends_failed")
         raise HTTPException(status_code=500, detail="Insight trends failed")
 
 @app.get("/model/validation-report")
@@ -1634,7 +1612,7 @@ def get_model_validation_report(
         )
         return report
     except Exception:
-        logger.exception("model_validation_report_failed")
+        logger.warning("model_validation_report_failed")
         raise HTTPException(status_code=500, detail="Validation report failed")
 
 @app.post("/model/trajectory-v2/train")
@@ -1655,7 +1633,7 @@ def train_trajectory_v2_endpoint(
         )
         return report
     except Exception:
-        logger.exception("trajectory_v2_training_failed")
+        logger.warning("trajectory_v2_training_failed")
         raise HTTPException(status_code=500, detail="Trajectory v2 training failed")
 
 @app.get("/model/trajectory-v2/evaluate")
@@ -1674,7 +1652,7 @@ def evaluate_trajectory_v2_endpoint(
         )
         return report
     except Exception:
-        logger.exception("trajectory_v2_evaluation_failed")
+        logger.warning("trajectory_v2_evaluation_failed")
         raise HTTPException(status_code=500, detail="Trajectory v2 evaluation failed")
 
 

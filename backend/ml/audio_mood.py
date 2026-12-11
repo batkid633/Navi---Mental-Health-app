@@ -16,6 +16,16 @@ except ModuleNotFoundError:
 
 logger = logging.getLogger("navi.audio")
 
+# Bound decoded samples as well as compressed upload bytes. Never silently trim.
+MAX_AUDIO_SECONDS = 300
+
+def load_bounded_audio(path):
+    samples, rate = librosa.load(path, sr=22050, duration=MAX_AUDIO_SECONDS + 1)
+    if len(samples) > MAX_AUDIO_SECONDS * rate:
+        raise ValueError('Recording exceeds the five-minute analysis limit')
+    return samples, rate
+
+
 class AudioMoodAnalyzer:
     def __init__(self, model_path=None, scaler_path=None):
         self.scaler = StandardScaler()
@@ -30,7 +40,7 @@ class AudioMoodAnalyzer:
         """Extract MFCC features from audio file"""
         try:
             # Load audio file
-            y, sr = librosa.load(audio_path, sr=22050)
+            y, sr = load_bounded_audio(audio_path)
 
             # Extract MFCCs
             mfccs = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=n_mfcc)
@@ -63,7 +73,7 @@ class AudioMoodAnalyzer:
             return features
 
         except Exception:
-            logger.exception("audio_feature_extraction_failed")
+            logger.warning("audio_feature_extraction_failed")
             return None
 
     def train_model(self, training_data_path):
@@ -119,7 +129,7 @@ class AudioMoodAnalyzer:
                 logger.warning("audio_model_files_not_found")
                 return False
         except Exception:
-            logger.exception("audio_model_load_failed")
+            logger.warning("audio_model_load_failed")
             return False
 
     def predict_mood(self, audio_path):
@@ -163,7 +173,7 @@ class AudioMoodAnalyzer:
 
         try:
             # Load audio
-            y, sr = librosa.load(audio_path, sr=22050)
+            y, sr = load_bounded_audio(audio_path)
 
             # Basic audio features
             duration = len(y) / sr
@@ -193,7 +203,7 @@ class AudioMoodAnalyzer:
             return analysis
 
         except Exception:
-            logger.exception("audio_file_analysis_failed")
+            logger.warning("audio_file_analysis_failed")
             return {"error": "Analysis failed"}
 
 def generate_emotional_intervention(mood_result):
@@ -242,7 +252,7 @@ def analyze_mfcc_deep(audio_path):
 
     try:
         # Load audio
-        y, sr = librosa.load(audio_path, sr=22050)
+        y, sr = load_bounded_audio(audio_path)
         
         # Extract detailed MFCCs
         mfccs = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=40, n_fft=2048, hop_length=512)
@@ -297,7 +307,7 @@ def analyze_mfcc_deep(audio_path):
         }
 
     except Exception:
-        logger.exception("audio_deep_analysis_failed")
+        logger.warning("audio_deep_analysis_failed")
         return {"error": "Deep MFCC analysis failed"}
 
 # Global analyzer instance

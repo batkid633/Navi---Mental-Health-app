@@ -1,5 +1,8 @@
 # Security release deployment handoff
 
+> For the current cloud/data-integrity fixes, follow [CLOUD_SECURITY_FIXES.md](CLOUD_SECURITY_FIXES.md).
+> Its clean build and model provisioning requirements supersede the older asset/overlay steps below.
+
 Prepared 2026-12-05 for `batkid633/Navi---Mental-Health-app`, branch `master`.
 The security implementation was pushed as `8a1fadf`. This follow-up also fixes the
 container packaging of `wearable_store.py` and excludes private runtime files from

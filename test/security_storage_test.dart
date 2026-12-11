@@ -71,15 +71,20 @@ void main() {
       await SettingsService.init();
       await Hive.box<dynamic>(
         'settings',
-      ).put('backendUrl', 'https://example.invalid');
+      ).put('backendUrl', 'https://navi-backend-zcp5ib6peq-uc.a.run.app');
       final cloud = _SyntheticCloud();
-      var status = 503;
+      var status = 200;
       var requests = 0;
       final client = MockClient((request) async {
         requests++;
-        expect(request.method, 'DELETE');
+        expect(['DELETE', 'POST'], contains(request.method));
         expect(request.headers['Authorization'], 'Bearer synthetic');
-        return http.Response('{}', status);
+        return http.Response(
+          request.method == 'DELETE'
+              ? '{"status":"deleting"}'
+              : '{"complete":true}',
+          status,
+        );
       });
       addTearDown(client.close);
       final encryption = EncryptionService(memoryStore: {});
@@ -102,11 +107,12 @@ void main() {
       );
       expect(box.length, 1);
       await expectLater(data.deleteMyData(), throwsStateError);
-      expect(requests, 0);
+      expect(requests, 1);
       expect(box.length, 1);
       cloud.fail = false;
+      status = 503;
       await expectLater(data.deleteMyData(), throwsStateError);
-      expect(requests, 1);
+      expect(requests, 2);
       expect(box.length, 1);
       // A successful retry can complete without invoking migrations or cloud loads.
       status = 200;

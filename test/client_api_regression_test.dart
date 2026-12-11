@@ -34,7 +34,10 @@ void main() {
   setUp(() async {
     auth.user = SyntheticUser(auth, 'synthetic-client-a');
     final settings = Hive.box<dynamic>('settings');
-    await settings.put('backendUrl', 'https://example.invalid');
+    await settings.put(
+      'backendUrl',
+      'https://navi-backend-zcp5ib6peq-uc.a.run.app',
+    );
     await settings.put(
       'cloudSyncEnabled',
       false,
@@ -51,7 +54,7 @@ void main() {
   ) => http.runWithClient(
     action,
     () => MockClient((request) async {
-      expect(request.url.host, 'example.invalid');
+      expect(request.url.host, 'navi-backend-zcp5ib6peq-uc.a.run.app');
       expect(request.url.scheme, 'https');
       expect(request.headers['Authorization'], 'Bearer synthetic-test-token');
       return handler(request);

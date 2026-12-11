@@ -15,12 +15,18 @@ class ContainerPackagingTest(unittest.TestCase):
             parts = shlex.split(line)
             if parts and parts[0] == 'COPY':
                 copies.extend(parts[1:-1])
-        self.assertIn('wearable_store.py', copies)
+        included = []
         for name in copies:
-            self.assertTrue((ROOT / 'backend' / name).exists(), name)
+            matches = list((ROOT / 'backend').glob(name))
+            self.assertTrue(matches, name)
+            included.extend(path.name for path in matches)
+        for required in ['wearable_store.py', 'runtime_store.py', 'request_guard.py', 'model_artifacts.py']:
+            self.assertIn(required, included)
+        self.assertNotIn('data/', copies)
+        self.assertNotIn('ml/models/', copies)
 
     def test_build_upload_boundary_excludes_private_runtime_paths(self):
         rules = set((ROOT / 'backend/.gcloudignore').read_text().splitlines())
         for path in ['.env', '.env.*', 'user_runtime_data/**', 'credentials/**',
-                     'tokens/**', 'recovery_artifacts/**', '*.pem', '*.key']:
+                     'tokens/**', 'recovery_artifacts/**', 'data/**', 'ml/models/**', '*.pem', '*.key']:
             self.assertIn(path, rules)

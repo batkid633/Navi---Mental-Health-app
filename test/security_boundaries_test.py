@@ -82,8 +82,11 @@ class WearableIsolationTest(unittest.TestCase):
 class DeleteFailureTest(unittest.TestCase):
     def test_remote_failure_does_not_delete_local_copy_or_report_success(self):
         collection = Mock()
-        collection.stream.side_effect = RuntimeError('Synthetic remote failure')
-        with patch.object(user_data, '_feature_collections', return_value=[collection]), \
+        collection.limit.return_value.stream.side_effect = RuntimeError('Synthetic remote failure')
+        import runtime_store
+        with patch.object(runtime_store, 'begin_deletion'), \
+             patch.object(runtime_store, 'client', return_value=Mock()), \
+             patch.object(user_data, '_feature_collections', return_value=[collection]), \
              patch.object(user_data.shutil, 'rmtree') as remove:
             with self.assertRaises(RuntimeError):
                 user_data.delete_user_runtime_data('synthetic-delete-user')

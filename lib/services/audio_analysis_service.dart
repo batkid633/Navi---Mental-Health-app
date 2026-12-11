@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:async';
 import 'package:http/http.dart' as http;
 import '../config/backend_config.dart';
+import 'settings_service.dart';
 import '../utils/audio_bytes.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -25,7 +26,7 @@ class AudioAnalysisService {
       return {'error': 'Unsupported analysis mode.'};
     }
     final uri = endpoint ?? Uri.parse('${BackendConfig.baseUrl}/audio/analyze');
-    if (uri.scheme != 'https') {
+    if (uri.scheme != 'https' || !SettingsService.isTrustedBackend(uri.replace(path: '', query: null, fragment: null))) {
       return {'error': 'Audio analysis requires a secure HTTPS backend.'};
     }
     final transport = client ?? http.Client();

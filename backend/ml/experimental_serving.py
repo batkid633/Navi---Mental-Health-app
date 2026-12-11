@@ -111,10 +111,7 @@ def load_personal_history(user_id):
     if not user_id:
         raise InsufficientEvidence('authenticated_user_required')
     try:
-        from user_data import user_dataset_path, hydrate_user_dataset_from_firestore
+        from user_data import load_dataset_frame
     except ModuleNotFoundError:
-        from ..user_data import user_dataset_path, hydrate_user_dataset_from_firestore
-    path = user_dataset_path(user_id)
-    if not path.exists():
-        hydrate_user_dataset_from_firestore(user_id)
-    return pd.read_csv(path) if path.exists() else pd.DataFrame()
+        from ..user_data import load_dataset_frame
+    return load_dataset_frame(user_id)

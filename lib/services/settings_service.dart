@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 
 import '../legal/legal_content.dart';
+import 'diagnostics_service.dart';
 
 class SettingsService {
   static const String _boxName = 'settings';
@@ -27,6 +28,8 @@ class SettingsService {
       'checkInNotificationsEnabled';
   static const String _keyCheckInNotificationTimeMinutes =
       'checkInNotificationTimeMinutes';
+  static const String _keyGlobalInferenceEnabled = 'globalInferenceEnabled';
+  static const String _keyDiagnosticsEnabled = 'diagnosticsEnabled';
   static const String _keyNotificationDeviceId = 'notificationDeviceId';
   static const Map<String, String> _backendUrlAliases = {
     'https://navi-backend-712966180400.us-central1.run.app':
@@ -44,7 +47,9 @@ class SettingsService {
   static Box<dynamic>? _box;
 
   static Future<void> init() async {
-    _box ??= await Hive.openBox<dynamic>(_boxName);
+    if (_box == null || !_box!.isOpen) {
+      _box = await Hive.openBox<dynamic>(_boxName);
+    }
     await _migrateMalformedBackendUrl();
   }
 
@@ -110,6 +115,29 @@ class SettingsService {
     return _box?.get(_keyCloudSyncEnabled, defaultValue: true) as bool;
   }
 
+  static bool get hasCurrentConsent =>
+      consentCompleted && consentVersion == currentConsentVersion;
+  static bool get globalInferenceEnabled =>
+      hasCurrentConsent &&
+      personalizedInsightsEnabled &&
+      (_box?.get(_keyGlobalInferenceEnabled, defaultValue: false) == true);
+  static Future<void> saveGlobalInferenceEnabled(bool enabled) async {
+    await _ensureInitialized();
+    await _box?.put(_keyGlobalInferenceEnabled, enabled);
+  }
+
+  static bool get diagnosticsEnabled =>
+      hasCurrentConsent &&
+      healthDataConsent &&
+      privacyPolicyAccepted &&
+      (_box?.get(_keyDiagnosticsEnabled, defaultValue: false) == true);
+
+  static Future<void> saveDiagnosticsEnabled(bool value) async {
+    await _ensureInitialized();
+    await _box?.put(_keyDiagnosticsEnabled, value);
+    await DiagnosticsService.configure(diagnosticsEnabled);
+  }
+
   static bool get personalizedInsightsEnabled {
     return _box?.get(_keyPersonalizedInsightsEnabled, defaultValue: true)
         as bool;
@@ -137,36 +165,38 @@ class SettingsService {
     return backendUrl.trim().isNotEmpty;
   }
 
-  static String get effectiveBaseUrl {
-    final customUrl = backendUrl.trim();
-    if (customUrl.isNotEmpty && !_isReleaseWebLocalUrl(customUrl)) {
-      return _normalizeUrl(customUrl);
-    }
+  static const approvedBackendHosts = <String>{
+    'navi-backend-zcp5ib6peq-uc.a.run.app',
+    'navi-backend-712966180400.us-central1.run.app',
+  };
 
-    if (defaultBackendUrl.trim().isNotEmpty) {
-      return _normalizeUrl(defaultBackendUrl);
-    }
-
-    final ip = wiFiIP.trim();
-    if (useWiFi && ip.isNotEmpty) {
-      return 'http://$ip:$defaultPort';
-    }
-
-    return 'http://127.0.0.1:$defaultPort';
-  }
-
-  static bool _isReleaseWebLocalUrl(String value) {
-    if (!kIsWeb || !kReleaseMode) {
+  static bool isTrustedBackend(Uri uri, {bool release = kReleaseMode}) {
+    if (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment)
       return false;
-    }
-    return _isLocalBackendUrl(value);
+    if (uri.scheme == 'https' &&
+        approvedBackendHosts.contains(uri.host) &&
+        uri.port == 443 &&
+        (uri.path.isEmpty || uri.path == '/'))
+      return true;
+    // Non-Google origins require an explicit debug build opt-in. Release builds
+    // cannot opt out of the exact-origin allowlist.
+    return !release && const bool.fromEnvironment('ALLOW_CUSTOM_BACKEND');
   }
 
-  static bool _isLocalBackendUrl(String value) {
-    final normalized = _normalizeUrl(value);
-    return normalized.startsWith('http://127.0.0.1') ||
-        normalized.startsWith('http://localhost') ||
-        normalized.startsWith('http://10.0.2.2');
+  static String get effectiveBaseUrl {
+    final custom = _normalizeUrl(backendUrl.trim());
+    if (custom.isNotEmpty) {
+      if (!isTrustedBackend(Uri.parse(custom)))
+        throw StateError('Unapproved backend origin');
+      return custom;
+    }
+    final configured = _normalizeUrl(defaultBackendUrl);
+    if (configured.isNotEmpty && isTrustedBackend(Uri.parse(configured))) {
+      return configured;
+    }
+    if (configured.isNotEmpty)
+      throw StateError('Unapproved build-time backend origin');
+    return productionBackendUrl;
   }
 
   static Future<void> saveUseWiFi(bool value) async {
@@ -181,7 +211,13 @@ class SettingsService {
 
   static Future<void> saveBackendUrl(String value) async {
     await _ensureInitialized();
-    await _box?.put(_keyBackendUrl, _normalizeUrl(value));
+    final normalized = _normalizeUrl(value);
+    if (normalized.isNotEmpty && !isTrustedBackend(Uri.parse(normalized))) {
+      throw StateError(
+        'Use the approved Navi Google Cloud backend. Custom origins require a debug build.',
+      );
+    }
+    await _box?.put(_keyBackendUrl, normalized);
   }
 
   static Future<void> saveConsentPreferences({
@@ -224,6 +260,7 @@ class SettingsService {
         DateTime.now().toUtc().toIso8601String(),
       );
     }
+    await DiagnosticsService.configure(diagnosticsEnabled);
   }
 
   static Future<void> saveResearchDataSharingEnabled(bool value) async {
@@ -284,6 +321,8 @@ class SettingsService {
       'researchDataSharingEnabled': researchDataSharingEnabled,
       'cloudSyncEnabled': cloudSyncEnabled,
       'personalizedInsightsEnabled': personalizedInsightsEnabled,
+      'globalInferenceEnabled': globalInferenceEnabled,
+      'diagnosticsEnabled': diagnosticsEnabled,
       'keyboardTrackingEnabled': keyboardTrackingEnabled,
       'checkInNotificationsEnabled': checkInNotificationsEnabled,
       'updatedAt': DateTime.now().toUtc().toIso8601String(),
@@ -327,6 +366,9 @@ class SettingsService {
     await _box?.put(_keyKeyboardTrackingEnabled, false);
     await _box?.put(_keyCheckInNotificationsEnabled, false);
     await _box?.put(_keyCheckInNotificationTimeMinutes, 20 * 60);
+    await _box?.put(_keyDiagnosticsEnabled, false);
+    await _box?.put(_keyGlobalInferenceEnabled, false);
+    await DiagnosticsService.configure(false);
   }
 
   static Future<void> _ensureInitialized() async {
@@ -342,8 +384,7 @@ class SettingsService {
     }
 
     final normalizedUrl = _normalizeUrl(savedUrl);
-    final migratedUrl =
-        kIsWeb && kReleaseMode && _isLocalBackendUrl(normalizedUrl)
+    final migratedUrl = !isTrustedBackend(Uri.parse(normalizedUrl))
         ? productionBackendUrl
         : _backendUrlAliases[normalizedUrl] ?? normalizedUrl;
     if (migratedUrl != savedUrl) {

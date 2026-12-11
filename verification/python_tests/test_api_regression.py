@@ -24,7 +24,12 @@ def client():
 @pytest.fixture
 def owner(client, monkeypatch):
     api.app.dependency_overrides[api.get_current_user] = lambda: AUTH.CurrentUser(uid='synthetic-api-a', claims={})
-    monkeypatch.setattr(api, 'persist_user_feature_records', lambda uid, rows: len(rows))
+    from test.support.durable_backend import SyntheticFeatures
+    features = SyntheticFeatures()
+    client.synthetic_features = features
+    monkeypatch.setattr(api, 'persist_user_feature_records', features.save)
+    monkeypatch.setattr(api, 'load_dataset_frame', features.frame)
+    monkeypatch.setattr(api, 'log_prediction_event', lambda event: None)
     return client
 
 
@@ -47,7 +52,9 @@ def test_every_authenticated_route_rejects_anonymous_access(client, path, method
 def test_public_service_health_and_request_ids(client, path):
     response = client.get(path, headers={'x-request-id': 'synthetic-request'})
     assert response.status_code == 200
-    assert response.headers['x-request-id'] == 'synthetic-request'
+    import uuid
+    assert str(uuid.UUID(response.headers['x-request-id'])) == response.headers['x-request-id']
+    assert response.headers['x-request-id'] != 'synthetic-request'
     assert isinstance(response.json(), dict)
 
 
@@ -79,7 +86,9 @@ def test_ordinary_user_cannot_invoke_admin_routes(owner, path, method, payload):
 
 def test_admin_claim_is_accepted_without_disabling_auth(client, monkeypatch):
     monkeypatch.setattr(AUTH, '_ensure_firebase_app', lambda: None)
-    monkeypatch.setattr(AUTH.firebase_auth, 'verify_id_token', lambda _: {'uid': 'synthetic-admin', 'admin': True})
+    monkeypatch.setattr(AUTH.firebase_auth, 'verify_id_token', lambda _, **kwargs: {'uid': 'synthetic-admin', 'admin': True})
+    import runtime_store
+    monkeypatch.setattr(runtime_store, 'authorize_request', lambda *args, **kwargs: True)
     response = client.get('/monitoring/summary', headers={'Authorization': 'Bearer synthetic-admin'})
     assert response.status_code == 200
     assert 'requests_total' in response.json()
@@ -111,7 +120,7 @@ def test_cors_accepts_only_configured_origin(client):
 
 
 def test_rate_limit_returns_429_without_breaking_health_checks(client, monkeypatch):
-    monkeypatch.setattr(api, 'SETTINGS', replace(api.SETTINGS, rate_limit_per_minute=1))
+    monkeypatch.setattr(api, 'SETTINGS', replace(api.SETTINGS, preauth_rate_limit_per_minute=1))
     assert client.get('/version').status_code == 200
     assert client.get('/version').status_code == 429
     assert client.get('/health').status_code == 200
@@ -191,13 +200,15 @@ def test_daily_feature_write_is_account_scoped_and_deduplicated(owner):
     payload = {'records': [{'date': '2026-02-01', 'sentiment_today': 0.2}]}
     first = owner.post('/ml/daily-features', json=payload)
     assert first.status_code == 200
-    target = Path(first.json()['dataset_path'])
-    assert target.exists()
+    assert first.json()['durable_saved'] == 1
+    assert len(owner.synthetic_features.records('synthetic-api-a')) == 1
+    assert 'dataset_path' not in first.json()
     assert owner.post('/ml/daily-features', json=payload).json()['saved'] == 1
     api.app.dependency_overrides[api.get_current_user] = lambda: AUTH.CurrentUser(uid='synthetic-api-b', claims={})
     other = owner.post('/ml/daily-features', json=payload)
     assert other.status_code == 200
-    assert other.json()['dataset_path'] != str(target)
+    assert len(owner.synthetic_features.records('synthetic-api-b')) == 1
+    assert len(owner.synthetic_features.records('synthetic-api-a')) == 1
 
 
 @pytest.mark.parametrize('date', ['not-a-date', '../private', '2026-99-99'])

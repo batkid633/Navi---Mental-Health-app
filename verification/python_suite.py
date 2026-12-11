@@ -25,7 +25,7 @@ def clean_environment():
             env.pop(name)
     env.update(PYTHON_DOTENV_DISABLED='1', ENVIRONMENT='development', AUTH_REQUIRED='true',
                GOOGLE_CLOUD_PROJECT='demo-navi-regression',
-               ALLOW_CORS_FROM='https://app.example.invalid', PYTHONDONTWRITEBYTECODE='1')
+               ALLOW_CORS_FROM='https://app.example.invalid', RESEARCH_UID_HASH_SALT='synthetic-research-only-salt', ANALYTICS_UID_HASH_SALT='synthetic-test-only-salt', PYTHONDONTWRITEBYTECODE='1')
     return env
 
 

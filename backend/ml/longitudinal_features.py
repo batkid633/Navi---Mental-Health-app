@@ -3,9 +3,9 @@ import numpy as np
 from pathlib import Path
 from sklearn.linear_model import LinearRegression
 try:
-    from user_data import active_dataset_path
+    from user_data import load_dataset_frame
 except ModuleNotFoundError:
-    from ..user_data import active_dataset_path
+    from ..user_data import load_dataset_frame
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 
@@ -23,12 +23,9 @@ def compute_slope(series):
 
 def build_longitudinal_features(user_id: str | None = None):
 
-    path = active_dataset_path(user_id)
-    
-    if not path.exists():
+    df = load_dataset_frame(user_id)
+    if df.empty:
         return None
-
-    df = pd.read_csv(path)
     df["date"] = pd.to_datetime(df["date"], errors='coerce')
     df = df.dropna(subset=['date'])
     df = df.sort_values("date")

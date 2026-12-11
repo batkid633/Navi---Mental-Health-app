@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../config/backend_config.dart';
+import 'settings_service.dart';
+import 'telemetry_policy.dart';
 
 class AnalyticsService {
   AnalyticsService._();
@@ -22,11 +24,17 @@ class AnalyticsService {
     String name, {
     Map<String, Object?> properties = const {},
   }) async {
+    if (!SettingsService.hasCurrentConsent ||
+        !SettingsService.researchDataSharingEnabled)
+      return;
     final uid = _auth.currentUser?.uid;
-    final safeName = _safeEventName(name);
+    final normalized = _safeEventName(name);
+    final safeName = knownTelemetryEvents.contains(normalized)
+        ? normalized
+        : 'other_event';
     final safeProperties = _safeProperties(properties);
 
-    debugPrint('[Analytics] $safeName $safeProperties');
+    // Never log event properties: even an allowed key can contain free text.
 
     if (uid == null || uid.isEmpty) {
       return;
@@ -121,8 +129,41 @@ class AnalyticsService {
     final output = <String, Object?>{};
     for (final entry in input.entries) {
       final key = _safeEventName(entry.key);
+      if (!const {
+        'screen',
+        'source',
+        'enabled',
+        'success',
+        'count',
+        'days',
+        'saved',
+        'loaded',
+        'synced',
+        'failed',
+        'duration_ms',
+        'status_code',
+        'provider',
+        'mode',
+        'platform',
+        'model_version',
+      }.contains(key))
+        continue;
       final value = entry.value;
-      if (value == null || value is String || value is num || value is bool) {
+      if (value == null ||
+          value is num ||
+          value is bool ||
+          (value is String &&
+              const {
+                'settings',
+                'journal',
+                'audio',
+                'today',
+                'web',
+                'android',
+                'ios',
+                'v1',
+                'v2',
+              }.contains(value))) {
         output[key] = value is String && value.length > 120
             ? value.substring(0, 120)
             : value;

@@ -2,7 +2,7 @@ from dataclasses import dataclass
 import os
 
 import firebase_admin
-from fastapi import Depends, Header, HTTPException
+from fastapi import Request, Depends, Header, HTTPException
 from firebase_admin import auth as firebase_auth
 
 try:
@@ -33,6 +33,7 @@ def _ensure_firebase_app() -> None:
 
 
 def get_current_user(
+    request: Request,
     authorization: str | None = Header(default=None),
 ) -> CurrentUser:
     if not authorization:
@@ -46,10 +47,27 @@ def get_current_user(
 
     try:
         _ensure_firebase_app()
-        decoded_token = firebase_auth.verify_id_token(token)
+        decoded_token = firebase_auth.verify_id_token(token, check_revoked=True)
+    except (firebase_auth.InsufficientPermissionError, firebase_auth.CertificateFetchError) as exc:
+        raise HTTPException(status_code=503, detail="Authentication service is unavailable") from exc
     except Exception as exc:
         raise HTTPException(status_code=401, detail="Invalid Firebase token") from exc
 
+    try:
+        try:
+            from runtime_store import authorize_request, AccountDeleting
+        except ModuleNotFoundError:
+            from .runtime_store import authorize_request, AccountDeleting
+        allow_deleting = (request.method, request.url.path) in {
+            ('DELETE', '/data/delete'), ('POST', '/data/deletion/complete')}
+        allowed = authorize_request(decoded_token['uid'], SETTINGS.rate_limit_per_minute,
+                                    allow_deleting=allow_deleting)
+    except AccountDeleting:
+        raise HTTPException(status_code=409, detail="Account deletion is in progress or complete")
+    except Exception:
+        raise HTTPException(status_code=503, detail="Account authorization storage is unavailable")
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Account request limit reached")
     return CurrentUser(
         uid=decoded_token["uid"],
         email=decoded_token.get("email"),

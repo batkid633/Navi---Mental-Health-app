@@ -3,21 +3,43 @@ import joblib
 import numpy as np
 import pandas as pd
 import pathlib
+import threading
 
 try:
-    from user_data import active_dataset_path
+    from user_data import load_dataset_frame
 except ModuleNotFoundError:
-    from ..user_data import active_dataset_path
+    from ..user_data import load_dataset_frame
 
 BASE_DIR = pathlib.Path(__file__).parent
 MODELS_DIR = BASE_DIR / "models"
-with open(MODELS_DIR / "metadata.json") as f:
-    metadata = json.load(f)
+model = None
+metadata = None
+_model_lock = threading.Lock()
 
-MODEL_PATH = MODELS_DIR / metadata["active_model"]
+
+def _load_model():
+    global model, metadata
+    if model is not None:
+        return
+    with _model_lock:
+        if model is not None:
+            return
+        try:
+            from model_artifacts import ensure_model_assets
+        except ModuleNotFoundError:
+            from ..model_artifacts import ensure_model_assets
+        ensure_model_assets(MODELS_DIR)
+        with open(MODELS_DIR / 'metadata.json') as handle:
+            approved = json.load(handle)
+        active = approved.get('active_model')
+        if not isinstance(active, str) or pathlib.Path(active).name != active or active in {'.', '..'}:
+            raise RuntimeError('Invalid approved model manifest')
+        loaded = joblib.load(MODELS_DIR / active)
+        model, metadata = loaded, approved
+
+
 SCHEMA_PATH = BASE_DIR / "feature_schema.json"
 
-model = joblib.load(MODEL_PATH)
 
 with open(SCHEMA_PATH) as f:
     FEATURES = json.load(f)
@@ -36,16 +58,7 @@ def _user_calibration(user_id: str | None):
             "reason": "no_user",
         }
 
-    dataset_path = active_dataset_path(user_id)
-    if not dataset_path.exists():
-        return {
-            "applied": False,
-            "sample_count": 0,
-            "mean_residual": 0.0,
-            "reason": "no_user_dataset",
-        }
-
-    df = pd.read_csv(dataset_path)
+    df = load_dataset_frame(user_id)
     if TARGET not in df.columns:
         return {
             "applied": False,
@@ -79,6 +92,7 @@ def _user_calibration(user_id: str | None):
     }
 
 def predict_next_day(feature_dict: dict, user_id: str | None = None):
+    _load_model()
     x = _feature_vector(feature_dict)
     raw_delta = float(model.predict([x])[0])
     calibration = _user_calibration(user_id)

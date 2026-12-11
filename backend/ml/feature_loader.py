@@ -1,15 +1,16 @@
 import pandas as pd
 from pathlib import Path
 try:
-    from user_data import active_dataset_path
+    from user_data import load_dataset_frame
 except ModuleNotFoundError:
-    from ..user_data import active_dataset_path
+    from ..user_data import load_dataset_frame
 
 FEATURES_CSV = Path(__file__).parent.parent / "data" / "ml_daily_dataset.csv"
 
 def load_features_for_date(date_iso: str, user_id: str | None = None) -> dict:
-    dataset_path = active_dataset_path(user_id) if user_id else FEATURES_CSV
-    df = pd.read_csv(dataset_path)
+    df = load_dataset_frame(user_id)
+    if df.empty:
+        raise ValueError('No owned feature data is available')
 
     # Ensure date column is datetime
     df["date"] = pd.to_datetime(df["date"], errors="coerce")

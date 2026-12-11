@@ -1,63 +1,32 @@
-# Git and version control
-.git
-.gitignore
-.gitattributes
-
-# Python
-__pycache__
-*.pyc
-*.pyo
-*.pyd
-.Python
-env/
-venv/
-.venv
-pip-log.txt
-pip-delete-this-directory.txt
-.tox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.egg-info/
-dist/
-build/
-
-# IDE
-.vscode
-.idea
-*.swp
-*.swo
-*~
-.DS_Store
-
-# Documentation
-README.md
-docs/
-
-# Test files
-test/
-tests/
-*.test.py
-
-# Runtime logs must not be shipped in container images
-*.log
-
-# Environment files (these will be provided via GCP Secret Manager)
+# Explicit source-only upload allowlist. Never upload model/training/runtime data.
+**
+!Dockerfile
+!.dockerignore
+!.gcloudignore
+!requirements.txt
+!*.py
+!ml/
+!ml/*.py
+!ml/feature_schema.json
+!ml/research_daily_feature_schema.json
+!sentiment/
+!sentiment/*.py
+# Last-match defense for all excluded private locations, including stray .py files.
+data/**
+ml/models/**
+logs/**
+user_runtime_data/**
+credentials/**
+tokens/**
 .env
-.env.local
 .env.*
-
-# Private runtime state. Tracked data/models require owner provenance review.
-logs/
-user_runtime_data/
-credentials/
-tokens/
-recovery_artifacts/
-local_research_exports/
-research_exports/
+*.pem
+*.key
 *.p12
 *.p8
 *.mobileprovision
+.git/**
+
+recovery_artifacts/**
+local_research_exports/**
+research_exports/**

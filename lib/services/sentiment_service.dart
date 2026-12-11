@@ -6,12 +6,17 @@ import 'package:http/http.dart' as http;
 import '../config/backend_config.dart';
 
 class SentimentService {
-  static Future<Map<String, dynamic>> analyze(String text) async {
+  static Future<Map<String, dynamic>> analyze(
+    String text, {
+    String? expectedUserId,
+  }) async {
     try {
       final response = await http
           .post(
             Uri.parse('${BackendConfig.baseUrl}/sentiment'),
-            headers: await BackendConfig.getAuthHeaders(),
+            headers: await BackendConfig.getAuthHeaders(
+              expectedUserId: expectedUserId,
+            ),
             body: jsonEncode({'text': text}),
           )
           .timeout(const Duration(seconds: 8));

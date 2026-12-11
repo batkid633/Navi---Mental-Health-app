@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'services/diagnostics_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'firebase_options.dart';
@@ -27,7 +27,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  await _initializeCrashlytics();
+  await DiagnosticsService.configure(false);
 
   // Initialize Hive with the default directory (Documents) to preserve existing data
   await Hive.initFlutter();
@@ -39,6 +39,7 @@ Future<void> main() async {
   Hive.registerAdapter(NaviBeaconSampleAdapter());
 
   await SettingsService.init();
+  await _initializeCrashlytics();
   await NotificationService.instance.init();
   await AnalyticsService.track('app_started');
 
@@ -50,10 +51,23 @@ Future<void> _initializeCrashlytics() async {
     return;
   }
 
-  FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
+  await DiagnosticsService.configure(SettingsService.diagnosticsEnabled);
+  FlutterError.onError = (details) {
+    unawaited(
+      DiagnosticsService.recordCategory(
+        details.exception,
+        enabled: SettingsService.diagnosticsEnabled,
+      ),
+    );
+  };
   PlatformDispatcher.instance.onError = (error, stackTrace) {
-    FirebaseCrashlytics.instance.recordError(error, stackTrace, fatal: true);
-    return true;
+    unawaited(
+      DiagnosticsService.recordCategory(
+        error,
+        enabled: SettingsService.diagnosticsEnabled,
+      ),
+    );
+    return false;
   };
 }
 

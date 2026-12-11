@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
 import '../models/journal_entry.dart';
 import '../models/tomorrow_outlook.dart';
 import '../models/audio_entry.dart';
@@ -13,6 +14,7 @@ import '../models/navi_beacon_sample.dart';
 import '../models/sync_status.dart';
 import '../config/backend_config.dart';
 import 'cloud_persistence_service.dart';
+import 'cloud_sync_policy.dart';
 import 'ml_export_services.dart';
 import 'sentiment_service.dart';
 import 'settings_service.dart';
@@ -31,6 +33,15 @@ class DataService {
   static const _sharedBeaconBoxName = 'navi_beacon_samples_shared';
 
   String? _currentUserId;
+  final Set<Future<void>> _backgroundTasks = {};
+
+  /// Drain work before closing account storage (for shutdown and isolated tests).
+  Future<void> settleBackgroundWork() async {
+    while (_backgroundTasks.isNotEmpty) {
+      await Future.wait(_backgroundTasks.toList());
+    }
+  }
+
   final EncryptionService _encryptionService;
   final CloudPersistenceService? _cloudOverride;
   late final CloudPersistenceService _cloudPersistence =
@@ -49,6 +60,8 @@ class DataService {
        _authHeaders = authHeaders,
        _cloudOverride = cloudPersistence;
 
+  final Map<String, Map<String, dynamic>> _reviewedConflicts = {};
+  final ValueNotifier<String?> cloudSyncIssue = ValueNotifier(null);
   bool _journalCloudInitialized = false;
   bool _audioCloudInitialized = false;
   bool _feedbackCloudInitialized = false;
@@ -144,6 +157,8 @@ class DataService {
 
   void setUserId(String userId) {
     if (_currentUserId != userId) {
+      _reviewedConflicts.clear();
+      cloudSyncIssue.value = null;
       _currentUserId = userId;
       _journalCloudInitialized = false;
       _audioCloudInitialized = false;
@@ -154,6 +169,8 @@ class DataService {
   }
 
   void clearUserId() {
+    _reviewedConflicts.clear();
+    cloudSyncIssue.value = null;
     _currentUserId = null;
     _journalCloudInitialized = false;
     _audioCloudInitialized = false;
@@ -189,7 +206,9 @@ class DataService {
 
     if (!_journalCloudInitialized) {
       _journalCloudInitialized = true;
-      unawaited(_initializeJournalDataInBackground(journalBox));
+      final task = _initializeJournalDataInBackground(journalBox);
+      _backgroundTasks.add(task);
+      unawaited(task.whenComplete(() => _backgroundTasks.remove(task)));
     }
     return journalBox;
   }
@@ -197,7 +216,6 @@ class DataService {
   Future<void> refreshJournalEntriesFromCloud(
     Box<JournalEntry> journalBox,
   ) async {
-    await _removeHistoricalTrainingEntries(journalBox);
     await _loadJournalEntriesFromCloud(journalBox);
     await _retryQueuedJournalSync(journalBox);
   }
@@ -236,15 +254,11 @@ class DataService {
     Box<JournalEntry> journalBox,
   ) async {
     try {
-      await _removeHistoricalTrainingEntries(journalBox);
       await _loadJournalEntriesFromCloud(
         journalBox,
       ).timeout(const Duration(seconds: 10));
       await _scoreMissingSentiment(journalBox);
       await _retryQueuedJournalSync(
-        journalBox,
-      ).timeout(const Duration(seconds: 12));
-      await _rewriteJournalEntriesToCloud(
         journalBox,
       ).timeout(const Duration(seconds: 12));
       await _syncDailyFeaturesToBackend(
@@ -266,6 +280,9 @@ class DataService {
   }
 
   Future<void> _scoreMissingSentiment(Box<JournalEntry> journalBox) async {
+    if (_currentUserId == null ||
+        journalBox.name != 'journal_secure_$_currentUserId')
+      return;
     final entriesToScore = journalBox.values
         .where(
           (entry) =>
@@ -279,9 +296,15 @@ class DataService {
       );
     }
 
+    final uid = _currentUserId;
     for (final entry in entriesToScore) {
+      if (_currentUserId != uid || !journalBox.isOpen) return;
       try {
-        final sentiment = await SentimentService.analyze(entry.text);
+        final sentiment = await SentimentService.analyze(
+          entry.text,
+          expectedUserId: uid,
+        );
+        if (_currentUserId != uid || !journalBox.isOpen) return;
         entry.sentimentScore = (sentiment['compound'] as num).toDouble();
         entry.sentimentLabel = sentiment['label'] as String?;
         entry.sentimentSource = sentiment['source']?.toString();
@@ -661,12 +684,15 @@ class DataService {
     if (!SettingsService.cloudSyncEnabled) {
       return;
     }
+    if (entry.isInBox && entry.box?.name != 'journal_secure_$uid')
+      throw StateError('Account changed');
     _markPending(entry);
     try {
       await _ensureAccountCloudKey();
+      if (_currentUserId != uid) throw StateError('Account changed');
       final canonicalId = await _cloudPersistence.saveJournalEntry(uid, entry);
       entry.id = canonicalId;
-      _markSynced(entry);
+      _markSynced(entry, preserveVersion: true);
     } catch (e) {
       _markFailed(entry, e);
       debugPrint('[DataService] Journal cloud sync failed: $e');
@@ -690,12 +716,15 @@ class DataService {
     if (!SettingsService.cloudSyncEnabled) {
       return;
     }
+    if (entry.isInBox && entry.box?.name != 'audio_secure_$uid')
+      throw StateError('Account changed');
     _markPending(entry);
     try {
       await _ensureAccountCloudKey();
+      if (_currentUserId != uid) throw StateError('Account changed');
       final canonicalId = await _cloudPersistence.saveAudioEntry(uid, entry);
       entry.id = canonicalId;
-      _markSynced(entry);
+      _markSynced(entry, preserveVersion: true);
     } catch (e) {
       _markFailed(entry, e);
       debugPrint('[DataService] Audio cloud sync failed: $e');
@@ -740,7 +769,7 @@ class DataService {
         entry,
       );
       entry.id = canonicalId;
-      _markSynced(entry);
+      _markSynced(entry, preserveVersion: true);
     } catch (e) {
       _markFailed(entry, e);
       debugPrint('[DataService] Keyboard session cloud sync failed: $e');
@@ -810,6 +839,7 @@ class DataService {
       beforeJournalCount: beforeJournalCount,
       afterJournalCount: journalBox.length,
       journalLoaded: journalLoaded,
+      issue: cloudSyncIssue.value,
       audioLoaded: audioLoaded,
       feedbackLoaded: feedbackLoaded,
       keyboardLoaded: keyboardLoaded,
@@ -1045,19 +1075,7 @@ class DataService {
 
   Future<void> deleteMyData() async {
     final uid = _currentUserId;
-    await (await betaSurveyRepository())?.deleteResponses();
-    if (_currentUserId != uid) {
-      throw StateError('Account changed during deletion');
-    }
-    await (await localResearchRepository())?.deleteResearchCopy();
-    if (_currentUserId != uid) {
-      throw StateError('Account changed during deletion');
-    }
     if (uid != null && uid.isNotEmpty) {
-      await _cloudPersistence.deleteUserData(uid);
-      if (_currentUserId != uid) {
-        throw StateError('Account changed during deletion');
-      }
       final headers =
           await (_authHeaders?.call() ??
               BackendConfig.getAuthHeaders(expectedUserId: uid));
@@ -1073,8 +1091,25 @@ class DataService {
           'Backend deletion did not complete. Retry before deleting your account.',
         );
       }
+      final deletionState = jsonDecode(response.body);
+      if (deletionState is! Map || deletionState['status'] != 'deleted') {
+        await _cloudPersistence.deleteUserData(uid);
+      }
+      if (_currentUserId != uid)
+        throw StateError('Account changed during deletion');
+      final complete = await (_backendClient?.post ?? http.post)(
+        Uri.parse('${BackendConfig.baseUrl}/data/deletion/complete'),
+        headers: headers,
+      ).timeout(const Duration(seconds: 60));
+      if (complete.statusCode != 200) {
+        throw StateError(
+          'Deletion verification is incomplete. Local data is preserved; retry.',
+        );
+      }
     }
 
+    await (await betaSurveyRepository())?.deleteResponses();
+    await (await localResearchRepository())?.deleteResearchCopy();
     if (_currentUserId != uid) {
       throw StateError('Account changed during deletion');
     }
@@ -1117,7 +1152,10 @@ class DataService {
           ? '${_sharedBeaconBoxName}_secure'
           : 'navi_beacon_samples_secure_$uid',
     );
-    if (uid != null) await clearLocal<dynamic>('forecast_history_secure_$uid');
+    if (uid != null) {
+      await clearLocal<dynamic>('forecast_history_secure_$uid');
+      await clearLocal<dynamic>('sync_deletions_secure_$uid');
+    }
     await SettingsService.resetPrivacyControls();
     _journalCloudInitialized = false;
     _audioCloudInitialized = false;
@@ -1125,27 +1163,138 @@ class DataService {
     _keyboardCloudInitialized = false;
   }
 
-  Future<void> deleteJournalEntry(JournalEntry entry) async {
+  Future<JournalEntry?> journalConflictCloudCopy(String id) async {
     final uid = _currentUserId;
-    if (uid == null || uid.isEmpty) {
-      return;
+    if (uid == null) throw StateError('Sign in before reviewing a conflict');
+    if ((await _cloudPersistence.loadDeletedEntryIds(
+      uid,
+      'journal_entries',
+    )).contains(id)) {
+      if (_currentUserId != uid) throw StateError('Account changed');
+      _reviewedConflicts['$uid|$id'] = {'uid': uid, 'remote': null};
+      return null;
     }
-    if (!SettingsService.cloudSyncEnabled) {
-      return;
+    final entries = await _cloudPersistence.loadJournalEntries(uid);
+    if (_currentUserId != uid)
+      throw StateError('Account changed while reviewing a conflict');
+    for (final entry in entries) {
+      if (entry.id == id) {
+        _reviewedConflicts['$uid|$id'] = {'uid': uid, 'remote': entry};
+        return entry;
+      }
     }
-    await _cloudPersistence.deleteJournalEntry(uid, entry.id);
+    _reviewedConflicts['$uid|$id'] = {'uid': uid, 'remote': null};
+    return null;
   }
 
-  Future<void> deleteAudioEntry(AudioEntry entry) async {
+  Future<JournalEntry?> resolveJournalConflict(
+    JournalEntry local,
+    JournalEntry? reviewedCloud, {
+    required bool keepLocal,
+  }) async {
     final uid = _currentUserId;
-    if (uid == null || uid.isEmpty) {
-      return;
+    final review = _reviewedConflicts['$uid|${local.id}'];
+    final box = local.box;
+    if (uid == null ||
+        box?.name != 'journal_secure_$uid' ||
+        review?['uid'] != uid ||
+        !identical(review?['remote'], reviewedCloud)) {
+      throw StateError(
+        'Review this account’s current cloud version before resolving',
+      );
     }
-    if (!SettingsService.cloudSyncEnabled) {
-      return;
+    if (box == null) throw StateError('The local entry is no longer available');
+    if (!keepLocal) {
+      if (reviewedCloud == null) {
+        await box.delete(local.key);
+        return null;
+      }
+      await box.put(local.key, reviewedCloud);
+      return reviewedCloud;
     }
-    await _cloudPersistence.deleteAudioEntry(uid, entry.id);
+    if (reviewedCloud == null) {
+      // Restoring a remotely deleted entry is an explicit new record, never a
+      // resurrection under the deleted ID. Keep the historical journal date.
+      final restored = JournalEntry.fromJson({
+        ...local.toJson(),
+        'id': const Uuid().v4(),
+        'lastSyncedAt': null,
+        'syncStatus': SyncStatus.pending,
+        'lastSyncError': null,
+      });
+      await box.put(restored.id, restored);
+      await syncJournalEntryToCloud(restored);
+      if (restored.syncStatus != SyncStatus.conflict)
+        await box.delete(local.key);
+      return restored;
+    }
+    local.lastSyncedAt = reviewedCloud.lastSyncedAt;
+    await syncJournalEntryToCloud(local);
+    return local;
   }
+
+  Future<Box<dynamic>> _deletionQueue(String uid) async =>
+      Hive.openBox<dynamic>(
+        'sync_deletions_secure_$uid',
+        encryptionCipher: HiveAesCipher(
+          await _encryptionService.hiveKeyForUser(uid),
+        ),
+      );
+
+  Future<void> _queueDeletion(String kind, String id) async {
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) return;
+    final queue = await _deletionQueue(uid);
+    if (_currentUserId != uid)
+      throw StateError('Account changed during deletion');
+    await queue.put('${kind}__$id', {
+      'kind': kind,
+      'entryId': id,
+      'confirmed': false,
+    });
+    if (SettingsService.cloudSyncEnabled) await _flushDeletions(uid);
+  }
+
+  Future<void> _flushDeletions(String uid) async {
+    if (!SettingsService.cloudSyncEnabled) return;
+    final queue = await _deletionQueue(uid);
+    for (final key in queue.keys.toList()) {
+      final value = Map<String, dynamic>.from(queue.get(key) as Map);
+      if (value['confirmed'] == true) continue;
+      if (_currentUserId != uid)
+        throw StateError('Account changed during deletion');
+      if (value['kind'] == 'journal_entries') {
+        await _cloudPersistence.deleteJournalEntry(
+          uid,
+          value['entryId'] as String,
+        );
+      } else {
+        await _cloudPersistence.deleteAudioEntry(
+          uid,
+          value['entryId'] as String,
+        );
+      }
+      await queue.put(key, {...value, 'confirmed': true});
+    }
+  }
+
+  Future<Set<String>> _deletedIds(String uid, String kind) async {
+    await _flushDeletions(uid);
+    final remote = await _cloudPersistence.loadDeletedEntryIds(uid, kind);
+    final queue = await _deletionQueue(uid);
+    final local = queue.values
+        .whereType<Map>()
+        .where((row) => row['kind'] == kind)
+        .map((row) => row['entryId'])
+        .whereType<String>();
+    return {...remote, ...local};
+  }
+
+  Future<void> deleteJournalEntry(JournalEntry entry) =>
+      _queueDeletion('journal_entries', entry.id);
+
+  Future<void> deleteAudioEntry(AudioEntry entry) =>
+      _queueDeletion('audio_entries', entry.id);
 
   Future<void> deleteKeyboardSession(KeyboardSessionEntry entry) async {
     final uid = _currentUserId;
@@ -1159,7 +1308,9 @@ class DataService {
       await _ensureAccountCloudKey();
       await _cloudPersistence.deleteKeyboardSession(uid, entry.id);
     } catch (e) {
-      debugPrint('[DataService] Keyboard session cloud delete failed: $e');
+      cloudSyncIssue.value =
+          'Keyboard session deletion failed. Retry when connected.';
+      rethrow;
     }
   }
 
@@ -1175,7 +1326,8 @@ class DataService {
       await _ensureAccountCloudKey();
       await _cloudPersistence.deleteEvaluationFeedback(uid, feedback.id);
     } catch (e) {
-      debugPrint('[DataService] Evaluation feedback cloud delete failed: $e');
+      cloudSyncIssue.value = 'Feedback deletion failed. Retry when connected.';
+      rethrow;
     }
   }
 
@@ -1184,6 +1336,7 @@ class DataService {
     bool forceCloudRead = false,
   }) async {
     final uid = _currentUserId;
+    if (journalBox.name != 'journal_secure_$uid') return 0;
     if (uid == null || uid.isEmpty) {
       return 0;
     }
@@ -1192,20 +1345,44 @@ class DataService {
     }
     try {
       await _ensureAccountCloudKey();
+      final deleted = await _deletedIds(uid, 'journal_entries');
       final cloudEntries = await _cloudPersistence.loadJournalEntries(uid);
-      final userEntries = <JournalEntry>[];
-      for (final entry in cloudEntries) {
-        if (_isHistoricalTrainingEntry(entry)) {
-          unawaited(_cloudPersistence.deleteJournalEntry(uid, entry.id));
+      if (_currentUserId != uid) return 0;
+      for (final local in journalBox.values.toList()) {
+        if (!deleted.contains(local.id)) continue;
+        if (local.syncStatus == SyncStatus.synced) {
+          await journalBox.delete(local.id);
+        } else {
+          _markFailed(
+            local,
+            const CloudSyncConflict(
+              'Deleted on another device. Your unsent local edit is preserved.',
+            ),
+          );
+          await _saveHiveObject(local);
+        }
+      }
+      final dedupedEntries = _dedupeJournalEntries(
+        cloudEntries.where((row) => !deleted.contains(row.id)).toList(),
+      );
+      for (final entry in dedupedEntries) {
+        final local = journalBox.get(entry.id);
+        if (local != null && local.syncStatus != SyncStatus.synced) {
+          if (local.lastSyncedAt != entry.lastSyncedAt) {
+            _markFailed(
+              local,
+              const CloudSyncConflict(
+                'Cloud data changed. Your unsent local edit is preserved.',
+              ),
+            );
+            await _saveHiveObject(local);
+          }
           continue;
         }
-        userEntries.add(entry);
-      }
-      final dedupedEntries = _dedupeJournalEntries(userEntries);
-      for (final entry in dedupedEntries) {
-        _markSynced(entry);
+        _markSynced(entry, preserveVersion: true);
         await journalBox.put(entry.id, entry);
       }
+      cloudSyncIssue.value = null;
       if (dedupedEntries.isNotEmpty) {
         debugPrint(
           '[DataService] Loaded ${dedupedEntries.length} journal entries from cloud',
@@ -1213,28 +1390,10 @@ class DataService {
       }
       return dedupedEntries.length;
     } catch (e) {
-      debugPrint('[DataService] Journal cloud load skipped: $e');
+      cloudSyncIssue.value =
+          'Cloud journals could not be read. Local entries are preserved. Restore your recovery kit if this device has no key.';
       return 0;
     }
-  }
-
-  Future<void> _removeHistoricalTrainingEntries(
-    Box<JournalEntry> journalBox,
-  ) async {
-    final keysToDelete = <dynamic>[];
-    for (final key in journalBox.keys) {
-      final entry = journalBox.get(key);
-      if (entry != null && _isHistoricalTrainingEntry(entry)) {
-        keysToDelete.add(key);
-      }
-    }
-    if (keysToDelete.isEmpty) {
-      return;
-    }
-    await journalBox.deleteAll(keysToDelete);
-    debugPrint(
-      '[DataService] Removed ${keysToDelete.length} historical training journal rows',
-    );
   }
 
   Future<int> _loadAudioEntriesFromCloud(
@@ -1242,6 +1401,7 @@ class DataService {
     bool forceCloudRead = false,
   }) async {
     final uid = _currentUserId;
+    if (audioBox.name != 'audio_secure_$uid') return 0;
     if (uid == null || uid.isEmpty) {
       return 0;
     }
@@ -1250,10 +1410,31 @@ class DataService {
     }
     try {
       await _ensureAccountCloudKey();
+      final deleted = await _deletedIds(uid, 'audio_entries');
       final cloudEntries = await _cloudPersistence.loadAudioEntries(uid);
-      final dedupedEntries = _dedupeAudioEntries(cloudEntries);
+      if (_currentUserId != uid) return 0;
+      for (final local in audioBox.values.toList()) {
+        if (!deleted.contains(local.id)) continue;
+        if (local.syncStatus == SyncStatus.synced) {
+          await deleteLocalAudio(local.filePath);
+          await audioBox.delete(local.id);
+        } else {
+          _markFailed(
+            local,
+            const CloudSyncConflict(
+              'Deleted on another device. Your local recording is preserved.',
+            ),
+          );
+          await _saveHiveObject(local);
+        }
+      }
+      final dedupedEntries = _dedupeAudioEntries(
+        cloudEntries.where((row) => !deleted.contains(row.id)).toList(),
+      );
       for (final entry in dedupedEntries) {
-        _markSynced(entry);
+        final local = audioBox.get(entry.id);
+        if (local != null && local.syncStatus != SyncStatus.synced) continue;
+        _markSynced(entry, preserveVersion: true);
         await audioBox.put(entry.id, entry);
       }
       if (dedupedEntries.isNotEmpty) {
@@ -1263,7 +1444,8 @@ class DataService {
       }
       return dedupedEntries.length;
     } catch (e) {
-      debugPrint('[DataService] Audio cloud load skipped: $e');
+      cloudSyncIssue.value =
+          'Cloud recordings could not be read. Local recordings are preserved; check recovery and connectivity.';
       return 0;
     }
   }
@@ -1273,6 +1455,7 @@ class DataService {
     bool forceCloudRead = false,
   }) async {
     final uid = _currentUserId;
+    if (feedbackBox.name != 'evaluation_feedback_secure_$uid') return 0;
     if (uid == null || uid.isEmpty) {
       return 0;
     }
@@ -1282,7 +1465,11 @@ class DataService {
     try {
       await _ensureAccountCloudKey();
       final cloudFeedback = await _cloudPersistence.loadEvaluationFeedback(uid);
+      if (_currentUserId != uid || !feedbackBox.isOpen) return 0;
       for (final feedback in cloudFeedback) {
+        if (feedbackBox.get(feedback.id)?.syncStatus != null &&
+            feedbackBox.get(feedback.id)!.syncStatus != SyncStatus.synced)
+          continue;
         _markSynced(feedback);
         await feedbackBox.put(feedback.id, feedback);
       }
@@ -1303,6 +1490,7 @@ class DataService {
     bool forceCloudRead = false,
   }) async {
     final uid = _currentUserId;
+    if (keyboardBox.name != 'keyboard_sessions_secure_$uid') return 0;
     if (uid == null || uid.isEmpty) {
       return 0;
     }
@@ -1313,7 +1501,11 @@ class DataService {
       await _ensureAccountCloudKey();
       final cloudEntries = await _cloudPersistence.loadKeyboardSessions(uid);
       final dedupedEntries = _dedupeKeyboardSessions(cloudEntries);
+      if (_currentUserId != uid || !keyboardBox.isOpen) return 0;
       for (final entry in dedupedEntries) {
+        if (keyboardBox.get(entry.id)?.syncStatus != null &&
+            keyboardBox.get(entry.id)!.syncStatus != SyncStatus.synced)
+          continue;
         _markSynced(entry);
         await keyboardBox.put(entry.id, entry);
       }
@@ -1330,6 +1522,9 @@ class DataService {
   }
 
   Future<void> _retryQueuedJournalSync(Box<JournalEntry> journalBox) async {
+    if (_currentUserId == null ||
+        journalBox.name != 'journal_secure_$_currentUserId')
+      return;
     final uid = _currentUserId;
     if (uid == null || uid.isEmpty) {
       return;
@@ -1350,26 +1545,17 @@ class DataService {
     }
   }
 
-  Future<void> _rewriteJournalEntriesToCloud(
-    Box<JournalEntry> journalBox,
-  ) async {
-    final uid = _currentUserId;
-    if (uid == null || uid.isEmpty || !SettingsService.cloudSyncEnabled) {
-      return;
-    }
-    for (final entry in journalBox.values) {
-      await syncJournalEntryToCloud(entry);
-    }
-  }
-
   Future<bool> _syncDailyFeaturesToBackend(
     Box<JournalEntry> journalBox, {
     Box<AudioEntry>? audioBox,
     Box<KeyboardSessionEntry>? keyboardBox,
     Box<NaviBeaconSample>? beaconBox,
   }) async {
-    await _tryCollectLocalResearch();
     final uid = _currentUserId;
+    if (journalBox.name != 'journal_secure_$uid' || !journalBox.isOpen)
+      return false;
+    await _tryCollectLocalResearch();
+    if (_currentUserId != uid || !journalBox.isOpen) return false;
     if (uid == null || uid.isEmpty) {
       return false;
     }
@@ -1405,7 +1591,7 @@ class DataService {
       final response = await http
           .post(
             Uri.parse('${BackendConfig.baseUrl}/ml/daily-features'),
-            headers: await BackendConfig.getAuthHeaders(),
+            headers: await BackendConfig.getAuthHeaders(expectedUserId: uid),
             body: payload,
           )
           .timeout(const Duration(seconds: 8));
@@ -1415,6 +1601,10 @@ class DataService {
         );
         return false;
       }
+      final acknowledgement = jsonDecode(response.body);
+      if (acknowledgement is! Map ||
+          acknowledgement['durable_saved'] != records.length)
+        return false;
       if (_currentUserId != uid) return false;
       final scopedPayload = '$uid|${BackendConfig.baseUrl}|$payload';
       if (_lastPredictionFeaturePayload != scopedPayload) {
@@ -1454,7 +1644,7 @@ class DataService {
     final response = await http
         .post(
           Uri.parse('${BackendConfig.baseUrl}/research/packets'),
-          headers: await BackendConfig.getAuthHeaders(),
+          headers: await BackendConfig.getAuthHeaders(expectedUserId: uid),
           body: jsonEncode({
             'records': records,
             'app_version': 'navi_flutter_1.0.0+1',
@@ -1587,11 +1777,6 @@ class DataService {
     return byKey.values.toList();
   }
 
-  bool _isHistoricalTrainingEntry(JournalEntry entry) {
-    return entry.id.startsWith('historical-') ||
-        entry.text.startsWith('Historical mood sample imported');
-  }
-
   List<AudioEntry> _dedupeAudioEntries(List<AudioEntry> entries) {
     final byKey = <String, AudioEntry>{};
     for (final entry in entries) {
@@ -1628,21 +1813,27 @@ class DataService {
     entry.lastSyncError = null;
   }
 
-  void _markSynced(dynamic entry) {
+  void _markSynced(dynamic entry, {bool preserveVersion = false}) {
     entry.syncStatus = SyncStatus.synced;
     entry.syncAttempts = 0;
     entry.lastSyncError = null;
-    entry.lastSyncedAt = DateTime.now();
+    if (!preserveVersion) entry.lastSyncedAt = DateTime.now();
     entry.nextRetryAt = null;
   }
 
   void _markFailed(dynamic entry, Object error) {
     final attempts = (entry.syncAttempts as int) + 1;
     final delaySeconds = _retryDelaySeconds(attempts);
-    entry.syncStatus = SyncStatus.failed;
+    entry.syncStatus = error is CloudSyncConflict
+        ? SyncStatus.conflict
+        : SyncStatus.failed;
     entry.syncAttempts = attempts;
-    entry.lastSyncError = error.toString();
-    entry.nextRetryAt = DateTime.now().add(Duration(seconds: delaySeconds));
+    entry.lastSyncError = error is CloudSyncConflict
+        ? error.message
+        : 'Cloud sync unavailable. Your local data is preserved.';
+    entry.nextRetryAt = error is CloudSyncConflict
+        ? null
+        : DateTime.now().add(Duration(seconds: delaySeconds));
   }
 
   int _retryDelaySeconds(int attempts) {
@@ -1658,6 +1849,7 @@ class DataService {
 }
 
 class CloudLoadResult {
+  final String? issue;
   final int beforeJournalCount;
   final int afterJournalCount;
   final int journalLoaded;
@@ -1666,6 +1858,7 @@ class CloudLoadResult {
   final int keyboardLoaded;
 
   const CloudLoadResult({
+    this.issue,
     required this.beforeJournalCount,
     required this.afterJournalCount,
     required this.journalLoaded,

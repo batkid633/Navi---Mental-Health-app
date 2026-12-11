@@ -14,29 +14,14 @@ except ModuleNotFoundError:
 
 load_dotenv()
 
-BACKEND_DIR = Path(__file__).resolve().parents[1]
-INSIGHTS_PATH = BACKEND_DIR / "logs" / "llm_insights.jsonl"
-
-def _insights_path(user_id: str | None = None) -> Path:
-    if user_id:
-        return user_logs_dir(user_id) / "llm_insights.jsonl"
-    return INSIGHTS_PATH
-
 def load_cached_insight(entry_date, user_id: str | None = None, context: dict | None = None):
-    # Normalize date → YYYY-MM-DD
-    if "T" in entry_date:
-        entry_date = entry_date.split("T")[0]
-
-    insights_path = _insights_path(user_id)
-    if not insights_path.exists():
+    if not user_id or context is None:
         return None
-    latest = None
-    with open(insights_path, encoding="utf-8") as f:
-        for line in f:
-            row = json.loads(line)
-            if row["date"] == entry_date and context is not None and row.get("context_key") == insight_cache_key(context):
-                latest = row["insight"]
-    return latest
+    try:
+        from runtime_store import cached_insight
+    except ModuleNotFoundError:
+        from ..runtime_store import cached_insight
+    return cached_insight(user_id, insight_cache_key({**context, 'model_version': str(context.get('model_version', '')) + '|' + entry_date.split('T')[0]}))
 
 SYSTEM_PROMPT = """
 You are a reflective mental health journaling assistant.
@@ -174,18 +159,18 @@ def save_cached_insight(
     user_id: str | None = None,
     context: dict | None = None,
 ) -> None:
-    if "T" in entry_date:
-        entry_date = entry_date.split("T")[0]
+    if not user_id or context is None:
+        raise ValueError('An authenticated owner and context are required for caching')
+    try:
+        from runtime_store import write_records
+    except ModuleNotFoundError:
+        from ..runtime_store import write_records
+    key = insight_cache_key({**context, 'model_version': str(context.get('model_version', '')) + '|' + entry_date.split('T')[0]})
+    write_records(user_id, 'backend_insight_cache', [(key, {
+        'date': entry_date.split('T')[0], 'insight': insight,
+        'context_key': insight_cache_key(context),
+    })], merge=False)
 
-    insights_path = _insights_path(user_id)
-    insights_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(insights_path, "a", encoding="utf-8") as f:
-        f.write(json.dumps({
-            "user_id": user_id,
-            "date": entry_date,
-            "insight": insight,
-            "context_key": insight_cache_key(context) if context is not None else None
-        }) + "\n")
 
 def get_llm_insight(entry_date: str, features: dict, user_id: str | None = None):
     # Normalize date → YYYY-MM-DD

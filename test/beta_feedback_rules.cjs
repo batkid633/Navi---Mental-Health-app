@@ -40,7 +40,7 @@ const { doc, setDoc, getDoc, getDocs, collection, deleteDoc } = localRequire('fi
     await assertFails(setDoc(doc(owner, path), payload));
     await assertFails(deleteDoc(doc(b, path)));
     await assertSucceeds(deleteDoc(doc(a, path)));
-    await assertSucceeds(setDoc(doc(a, 'users/tester-a/journal_entries/fixture'), {text: 'synthetic'}));
+    await assertSucceeds(setDoc(doc(a, 'users/tester-a/journal_entries/fixture'), {schemaVersion: 1, baseUpdatedAt: null, updatedAt: new Date(), date: new Date(), encryption: {algorithm: 'aes-256-gcm', nonce: 'synthetic', ciphertext: 'synthetic', mac: 'synthetic'}}));
     await assertFails(getDoc(doc(b, 'users/tester-a/journal_entries/fixture')));
     console.log('Beta access, schema validation, deletion, and existing journal isolation passed.');
   } finally { await env.cleanup(); }

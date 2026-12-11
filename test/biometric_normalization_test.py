@@ -83,15 +83,17 @@ class NormalizationTest(unittest.TestCase):
 
 
 class DatasetIntegrationTest(unittest.TestCase):
-    def test_csv_roundtrip_preserves_sources_without_any_cloud_imports(self):
+    def test_durable_roundtrip_preserves_sources_without_any_cloud_imports(self):
         import tempfile
         import pandas as pd
         from backend.research_schema import model_dataset_frame
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'features.csv'
             persisted = []
+            def frame(_):
+                return model_dataset_frame([persisted[-1]]) if persisted else pd.DataFrame()
             f = functions('backend/app.py', {'_merge_biometric_metrics_into_user_dataset'},
-                          pd=pd, BACKEND_DIR=Path(tmp), user_dataset_path=lambda _: path,
+                          pd=pd, BACKEND_DIR=Path(tmp), load_dataset_frame=frame, user_dataset_path=lambda _: path,
                           user_daily_features_path=lambda _: Path(tmp) / 'daily.csv',
                           BIOMETRIC_COLUMNS=list(__import__('backend.biometric_normalization', fromlist=['LIMITS']).LIMITS),
                           merge_day=merge_day, model_dataset_frame=model_dataset_frame,
@@ -99,7 +101,8 @@ class DatasetIntegrationTest(unittest.TestCase):
             merge = f['_merge_biometric_metrics_into_user_dataset']
             merge('fixture', [dict(date='2026-09-12', source='whoop', normalization_version='2.0.0', resting_hr=55)])
             merge('fixture', [dict(date='2026-09-12', source='apple_health', normalization_version='2.0.0', resting_hr=65, hrv_sdnn=40)])
-            row = pd.read_csv(path).iloc[0]
+            row = frame(None).iloc[0]
+            self.assertFalse(path.exists())
             self.assertEqual(row['resting_hr'], 55)
             self.assertEqual(row['hrv_sdnn'], 40)
             self.assertEqual(json.loads(row['biometric_sources'])['resting_hr'], 'whoop')

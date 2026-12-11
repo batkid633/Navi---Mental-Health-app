@@ -10,9 +10,9 @@ import pandas as pd
 from sklearn.linear_model import LinearRegression
 
 try:
-    from user_data import active_dataset_path
+    from user_data import load_dataset_frame
 except ModuleNotFoundError:
-    from ..user_data import active_dataset_path
+    from ..user_data import load_dataset_frame
 
 
 HORIZONS = [1, 3, 7, 14]
@@ -111,10 +111,9 @@ def _safe_std(values: pd.Series | np.ndarray, default: float = 0.15) -> float:
 
 
 def _load_history(user_id: str | None) -> pd.DataFrame:
-    path = active_dataset_path(user_id)
-    if not Path(path).exists():
+    df = load_dataset_frame(user_id)
+    if df.empty:
         return pd.DataFrame()
-    df = pd.read_csv(path)
     if "date" not in df.columns or SENTIMENT not in df.columns:
         return pd.DataFrame()
     df["date"] = pd.to_datetime(df["date"], errors="coerce")

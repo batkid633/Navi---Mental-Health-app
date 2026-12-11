@@ -76,8 +76,11 @@ spec:
           value: "26214400"
         - name: ADMIN_ACCESS_UIDS
           value: ""
+        # Keep optional collection off until retention/withdrawal is verified.
+        - name: PRODUCT_ANALYTICS_ENABLED
+          value: "false"
         - name: ANALYTICS_BIGQUERY_ENABLED
-          value: "true"
+          value: "false"
         - name: ANALYTICS_BIGQUERY_PROJECT_ID
           value: "project-bc878e6c-6f53-4f24-88a"
         - name: ANALYTICS_BIGQUERY_DATASET
@@ -210,8 +213,11 @@ spec:
           value: "26214400"
         - name: ADMIN_ACCESS_UIDS
           value: ""
+        # Keep optional collection off until retention/withdrawal is verified.
+        - name: PRODUCT_ANALYTICS_ENABLED
+          value: "false"
         - name: ANALYTICS_BIGQUERY_ENABLED
-          value: "true"
+          value: "false"
         - name: ANALYTICS_BIGQUERY_PROJECT_ID
           value: "project-bc878e6c-6f53-4f24-88a"
         - name: ANALYTICS_BIGQUERY_DATASET

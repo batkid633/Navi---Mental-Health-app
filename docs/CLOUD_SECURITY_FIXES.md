@@ -29,6 +29,10 @@ is deliberately unsupported. Back up the desired local recording before choosing
 an account-wide cleanup. Keyboard/feedback loads preserve pending local edits;
 failed remote deletions are surfaced rather than reported as success.
 
+For a simple ordered owner checklist, use [OWNER_FINISH_CHECKLIST.md](OWNER_FINISH_CHECKLIST.md).
+The deployment examples default optional BigQuery and server product analytics off
+until retention/withdrawal is verified; existing live settings are unchanged.
+
 ## Release prerequisites: do not replace a live service blindly
 
 1. Preserve the original phone and its device keys. Make recovery backups privately
